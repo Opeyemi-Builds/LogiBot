@@ -1,9 +1,9 @@
 from schemas.chatSchema import ChatBody
-from assistant.controller import handle_chat
+from schemas.speech import InputText
+from assistant.controller import handle_chat,handle_tts
 from fastapi import APIRouter, UploadFile, File
 from llm.groq.groq_client import groq_client
 from datetime import datetime
-
 
 
 def transcribe_audio(audio_bytes: bytes, filename: str) -> str:
@@ -25,7 +25,10 @@ def voice_chat(audio: UploadFile = File(...)):
     text = transcribe_audio(audio_bytes, filename)
     chat_input = ChatBody(user_message=text)
     response = handle_chat(chat_input)
+    voice_output = handle_tts(InputText(message=response.bot_reply))  
 
     return {
-        "bot_reply": response.bot_reply
-    }
+    "transcription": text,
+    "bot_reply": response.bot_reply,
+    "speech": voice_output
+}
