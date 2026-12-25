@@ -1,9 +1,9 @@
 from groq_client import groq_client
 
-speech_file_path = "orpheus-english.wav" 
+speech_file_path = "LogiBot-Server/generated audio" 
 model = "canopylabs/orpheus-v1-english"
 voice = "troy"
-text = "Hi my name is Opeyemi how are you doing?"
+text = "Hi my name is Opeyemi how are you doing? suiiiiiii"
 response_format = "wav"
 
 response = groq_client.audio.speech.create(

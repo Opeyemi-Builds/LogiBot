@@ -1,15 +1,15 @@
 from fastapi import APIRouter
 from schemas.chatSchema import ChatBody, ChatResponse, ChatMessage
-from llm.groq_client import groq_client
+from llm.groq.groq_client import groq_client
 
 router = APIRouter()
 
 
 @router.post("/chat", response_model=ChatResponse)
-def chat(request: ChatBody):
+def recieve_chat(request: ChatBody):
 
     messages = [
-        {"role": "system", "content": "You are LogiBot, a personal assistant."}
+        {"role": "system", "content": "You are LogiBot, a very good personal assistant."}
     ]
 
     messages.extend(
