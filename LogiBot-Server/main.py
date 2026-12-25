@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from routers import chat,tts,stt,speech_to_text
+from routers import chat,tts,stt
+from main_routers import speech_to_text
 
 app = FastAPI()
 
