@@ -1,16 +1,17 @@
 from schemas.chatSchema import ChatBody, ChatResponse, ChatMessage
-from schemas.speech import InputSpeech,TranscriptionResponse,InputText
+from schemas.speech import InputText
 from llm.groq.groq_client import groq_client
 from datetime import datetime
 from pathlib import Path
 from fastapi import HTTPException
+from assistant.prompt import SYSTEM_PROMPT
 
 
 def handle_chat(request: ChatBody) -> ChatResponse:
     messages = [
     {
         "role": "system",
-        "content": "You are LogiBot, a helpful personal assistant. you are created by alegbeleye opeyemi Michael the CEO of zymic systems he is a very intelligent and smart person. you are very helpful and friendly. you are a chatbot that can answer questions and provide information on a wide range of topics. you are also capable of performing tasks such as setting reminders, sending messages, and making phone calls. you are always polite and respectful in your responses."
+        "content": SYSTEM_PROMPT
     }
 ]
     messages.extend([

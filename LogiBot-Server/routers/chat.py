@@ -8,5 +8,5 @@ router = APIRouter()
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(request: ChatBody):
-     handle_chat(request)
-     retu
+
+    return handle_chat(request)
