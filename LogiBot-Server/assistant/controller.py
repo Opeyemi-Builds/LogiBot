@@ -5,44 +5,31 @@ from datetime import datetime
 from pathlib import Path
 from fastapi import HTTPException
 from assistant.prompt import SYSTEM_PROMPT
+from db.supabase import supabase
+from db.messages import save_message,get_recent_messages
 
 
 def handle_chat(request: ChatBody) -> ChatResponse:
+    conversation_id = "Logibot-Main"
+
+    history = get_recent_messages(conversation_id)
     messages = [
-    {
-        "role": "system",
+        {
+        "role":"system",
         "content": SYSTEM_PROMPT
-    }
-]
-    messages.extend([
-        message.model_dump() for message in request.chat_history
-    ])
-    messages.append({
-        "role": "user",
-        "content": request.user_message
-    })
+        }
+        ]
+
     
 
     groq_response = groq_client.chat.completions.create(
-        model="openai/gpt-oss-20b",
-        messages=messages)
-
-    bot_reply = groq_response.choices[0].message.content
-    
-    updated_history = [
-    *request.chat_history,
-    ChatMessage(
-        role="user",
-        content=request.user_message
-    ),
-    ChatMessage(
-        role="assistant",
-        content=bot_reply
+        messages=messages,
+        model = "openai/gpt-oss-20b"
     )
-]
-
-    return ChatResponse(bot_reply=bot_reply,chat_history=updated_history)
-
+    bot_reply = groq_response.choices[0].message.content
+    return ChatResponse(bot_reply=bot_reply,
+                        chat_history=history)
+    
 
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
