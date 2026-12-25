@@ -11,11 +11,11 @@ def transcribe_audio(audio_bytes: bytes, filename: str) -> str:
         model="whisper-large-v3-turbo",
         file=(filename, audio_bytes)
     )
-
     return transcription.text
 
-router = APIRouter()
 
+
+router = APIRouter()
 @router.post("/voice-chat")
 def voice_chat(audio: UploadFile = File(...)):
 
