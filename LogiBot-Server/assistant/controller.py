@@ -1,101 +1,40 @@
-import json
 from datetime import datetime
 from pathlib import Path
+
 from fastapi import HTTPException
+
 from schemas.chatSchema import ChatBody, ChatResponse
 from schemas.speech import InputText
 from llm.groq.groq_client import groq_client
 from assistant.prompt import SYSTEM_PROMPT
+from assistant.llm_service import generate_reply
 from db.messages import save_message, get_recent_messages
-from tools.definitions import TOOLS
-from tools.time_tools import get_current_time
 
 
 def handle_chat(request: ChatBody) -> ChatResponse:
 
     conversation_id = "Logibot-Main"
+
+    # Retrieve previous conversation.
     history = get_recent_messages(conversation_id)
+
+    # Prepare the messages for the LLM.
     messages = [
         {
             "role": "system",
             "content": SYSTEM_PROMPT
+        },
+        *history,
+        {
+            "role": "user",
+            "content": request.user_message
         }
     ]
-    messages.extend(history)
-    messages.append({
-        "role": "user",
-        "content": request.user_message
-    })
 
-    
-    for _ in range(5):
+    # Generate the answer, including any tool calls.
+    bot_reply = generate_reply(messages)
 
-        groq_response = groq_client.chat.completions.create(
-            messages=messages,
-            tools=TOOLS,
-            model="openai/gpt-oss-20b"
-        )
-
-        message = groq_response.choices[0].message
-
-        # No tool requested, final response received
-        if not message.tool_calls:
-            bot_reply = message.content
-
-            if not bot_reply:
-                raise HTTPException(
-                    status_code=502,
-                    detail="The model returned no reply."
-                )
-
-            break
-
-        # Add the assistant's tool request
-        messages.append({
-            "role": "assistant",
-            "content": message.content,
-            "tool_calls": [
-                call.model_dump(exclude_none=True)
-                for call in message.tool_calls
-            ]
-        })
-
-        # 6. Execute requested tools
-        for tool_call in message.tool_calls:
-
-            function_name = tool_call.function.name
-
-            if function_name == "get_current_time":
-
-                arguments = json.loads(
-                    tool_call.function.arguments
-                )
-
-                if arguments != {}:
-                    raise HTTPException(
-                        status_code=502,
-                        detail="Unexpected arguments for time tool."
-                    )
-
-                result = get_current_time()
-
-            else:
-                result = "Unknown tool."
-
-            # 7. Send tool result back to Groq
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tool_call.id,
-                "content": str(result)
-            })
-
-    else:
-        raise HTTPException(
-            status_code=502,
-            detail="Tool call limit reached."
-        )
-
-    # 8. Save completed conversation to Supabase
+    # Save the completed exchange.
     save_message(
         conversation_id,
         "user",
@@ -108,7 +47,7 @@ def handle_chat(request: ChatBody) -> ChatResponse:
         bot_reply
     )
 
-    # 9. Prepare updated history
+    # Prepare the response history.
     updated_history = [
         *history,
         {
@@ -121,26 +60,20 @@ def handle_chat(request: ChatBody) -> ChatResponse:
         }
     ]
 
-    # 10. Return response
     return ChatResponse(
         bot_reply=bot_reply,
         chat_history=updated_history
     )
 
 
-# Audio directory
 SERVER_DIR = Path(__file__).resolve().parent.parent
 AUDIO_DIR = SERVER_DIR / "generated_audio"
-
 AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def handle_tts(request: InputText) -> dict:
 
-    date_now = datetime.now().strftime(
-        "%Y-%m-%d_%H-%M-%S_%f"
-    )
-
+    date_now = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
     speech_file_path = AUDIO_DIR / f"{date_now}.wav"
 
     try:
