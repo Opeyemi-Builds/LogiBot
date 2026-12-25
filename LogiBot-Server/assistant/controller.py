@@ -1,5 +1,9 @@
 from schemas.chatSchema import ChatBody, ChatResponse, ChatMessage
+from schemas.speech import InputSpeech,TranscriptionResponse
 from llm.groq.groq_client import groq_client
+from datetime import datetime
+from pathlib import Path
+from fastapi import HTTPException
 
 
 def handle_chat(request: ChatBody) -> ChatResponse:
@@ -16,6 +20,7 @@ def handle_chat(request: ChatBody) -> ChatResponse:
         "role": "user",
         "content": request.user_message
     })
+    
 
     groq_response = groq_client.chat.completions.create(
         model="openai/gpt-oss-20b",
@@ -36,3 +41,31 @@ def handle_chat(request: ChatBody) -> ChatResponse:
 ]
 
     return ChatResponse(bot_reply=bot_reply,chat_history=updated_history)
+
+
+
+SERVER_DIR = Path(__file__).resolve().parent.parent
+AUDIO_DIR = SERVER_DIR / "generated_audio"
+AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def handle_tts(request:InputSpeech) -> TranscriptionResponse:
+    date_now = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
+    speech_file_path = AUDIO_DIR / f"{date_now}.wav"
+    model = "canopylabs/orpheus-v1-english"
+    voice = "troy"
+    text = request.message
+    response_format = "wav"
+    
+
+    try:
+        response = groq_client.audio.speech.create(
+            model=model,
+            input=text,
+            voice=voice,
+            response_format=response_format
+        )
+        response.write_to_file(speech_file_path)
+        return {"message": "Text-to-speech conversion successful", "file_path": speech_file_path}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
