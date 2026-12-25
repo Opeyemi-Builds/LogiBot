@@ -1,5 +1,5 @@
 from schemas.chatSchema import ChatBody, ChatResponse, ChatMessage
-from schemas.speech import InputSpeech,TranscriptionResponse
+from schemas.speech import InputSpeech,TranscriptionResponse,InputText
 from llm.groq.groq_client import groq_client
 from datetime import datetime
 from pathlib import Path
@@ -48,24 +48,27 @@ SERVER_DIR = Path(__file__).resolve().parent.parent
 AUDIO_DIR = SERVER_DIR / "generated_audio"
 AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
-
-def handle_tts(request:InputSpeech) -> TranscriptionResponse:
+def handle_tts(request: InputText) -> dict:
     date_now = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
     speech_file_path = AUDIO_DIR / f"{date_now}.wav"
-    model = "canopylabs/orpheus-v1-english"
-    voice = "troy"
-    text = request.message
-    response_format = "wav"
-    
 
     try:
         response = groq_client.audio.speech.create(
-            model=model,
-            input=text,
-            voice=voice,
-            response_format=response_format
+            model="canopylabs/orpheus-v1-english",
+            input=request.message,
+            voice="troy",
+            response_format="wav",
         )
-        response.write_to_file(speech_file_path)
-        return {"message": "Text-to-speech conversion successful", "file_path": speech_file_path}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+
+        response.write_to_file(str(speech_file_path))
+
+        return {
+            "message": "Text-to-speech conversion successful",
+            "file_path": str(speech_file_path),
+        }
+
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Text-to-speech conversion failed.",
+        )
