@@ -15,10 +15,10 @@ def handle_chat(request: ChatBody) -> ChatResponse:
 
     conversation_id = "Logibot-Main"
 
-    # Retrieve previous conversation.
+    
     history = get_recent_messages(conversation_id)
 
-    # Prepare the messages for the LLM.
+    
     messages = [
         {
             "role": "system",
@@ -31,10 +31,10 @@ def handle_chat(request: ChatBody) -> ChatResponse:
         }
     ]
 
-    # Generate the answer, including any tool calls.
+    
     bot_reply = generate_reply(messages)
 
-    # Save the completed exchange.
+    
     save_message(
         conversation_id,
         "user",
@@ -47,7 +47,7 @@ def handle_chat(request: ChatBody) -> ChatResponse:
         bot_reply
     )
 
-    # Prepare the response history.
+   
     updated_history = [
         *history,
         {
