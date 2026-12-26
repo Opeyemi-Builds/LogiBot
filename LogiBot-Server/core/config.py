@@ -22,17 +22,17 @@ API_KEY = os.getenv("LOGIBOT_API_KEY", "").strip()
 _origins = os.getenv("LOGIBOT_ALLOWED_ORIGINS", "*").strip()
 ALLOWED_ORIGINS = ["*"] if _origins in ("*", "") else [o.strip() for o in _origins.split(",") if o.strip()]
 
-# ---------------------------------------------------------------------------
+
 # Models
-# ---------------------------------------------------------------------------
+
 MODEL = os.getenv("LOGIBOT_LLM_MODEL", "openai/gpt-oss-20b")
 STT_MODEL = "whisper-large-v3-turbo"
 TTS_MODEL = "canopylabs/orpheus-v1-english"
-TTS_VOICE = "troy"
+TTS_VOICE = os.getenv("LOGIBOT_TTS_VOICE", "autumn")
 
-# ---------------------------------------------------------------------------
+
 # Misc
-# ---------------------------------------------------------------------------
+
 # How many recent messages to pull from Supabase per request.
 HISTORY_LIMIT = int(os.getenv("LOGIBOT_HISTORY_LIMIT", "20"))
 
@@ -57,9 +57,9 @@ GOOGLE_SCOPES = [
     "https://www.googleapis.com/auth/gmail.compose",
 ]
 
-# ---------------------------------------------------------------------------
+
 # RAG
-# ---------------------------------------------------------------------------
+
 RAG_CHUNK_SIZE = int(os.getenv("LOGIBOT_RAG_CHUNK_SIZE", "1200"))
 RAG_CHUNK_OVERLAP = int(os.getenv("LOGIBOT_RAG_CHUNK_OVERLAP", "200"))
 RAG_TOP_K = int(os.getenv("LOGIBOT_RAG_TOP_K", "5"))
