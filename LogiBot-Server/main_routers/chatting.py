@@ -17,10 +17,10 @@ def transcribe_audio(audio_bytes: bytes, filename: str) -> str:
 
 router = APIRouter()
 @router.post("/voice-chat")
-def voice_chat(audio: UploadFile = File(...)):
+async def voice_chat(audio: UploadFile = File(...)):
 
     time_now = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
-    audio_bytes = audio.file.read()
+    audio_bytes = await audio.read()
     filename = audio.filename or f"{time_now}.wav"
     text = transcribe_audio(audio_bytes, filename)
     chat_input = ChatBody(user_message=text)
