@@ -2,10 +2,16 @@
 
 A single, cached service per API name. Token refresh is guarded by a lock so
 two concurrent requests don't both try to refresh/write token.json.
+
+Important: refresh with the scopes **stored in the token**, not with the
+current GOOGLE_SCOPES list — Google rejects a refresh request for scopes the
+token was never issued for (`invalid_scope`). If the stored token is missing
+newer scopes, the user re-runs the OAuth flow once and the token is upgraded.
 """
 import threading
 from pathlib import Path
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -21,12 +27,19 @@ _lock = threading.Lock()
 _services: dict[str, object] = {}
 
 
+def _token_scopes(creds: Credentials) -> list[str]:
+    """Scopes actually granted to this token (what refresh must ask for)."""
+    return list(creds.scopes or [])
+
+
 def _load_credentials() -> Credentials:
     token_file = Path(GOOGLE_TOKEN_PATH)
     creds = None
     if token_file.exists():
         try:
-            creds = Credentials.from_authorized_user_file(str(token_file), GOOGLE_SCOPES)
+            creds = Credentials.from_authorized_user_file(
+                str(token_file), scopes=None
+            )
         except Exception:
             creds = None
 
@@ -37,15 +50,23 @@ def _load_credentials() -> Credentials:
         # Re-read inside the lock: another thread may have refreshed already.
         if token_file.exists():
             try:
-                creds = Credentials.from_authorized_user_file(str(token_file), GOOGLE_SCOPES)
+                creds = Credentials.from_authorized_user_file(str(token_file), scopes=None)
             except Exception:
                 creds = None
         if creds and creds.valid:
             return creds
 
         if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+            try:
+                creds.refresh(Request())
+            except RefreshError:
+                # Stored token can't refresh (e.g. scope mismatch or revoked):
+                # fall through to a fresh OAuth flow.
+                creds = None
         else:
+            creds = None
+
+        if creds is None:
             if not Path(GOOGLE_CREDENTIALS_PATH).exists():
                 raise FileNotFoundError(
                     "Missing credentials.json and valid token.json for Google APIs. "
