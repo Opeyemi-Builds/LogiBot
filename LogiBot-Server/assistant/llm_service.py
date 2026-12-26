@@ -12,13 +12,13 @@ logger = logging.getLogger(__name__)
 LOCAL_TOOLS = [t for t in TOOLS if t.get("type") == "function"]
 
 
-def _call_groq(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None):
+def _call_groq(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, temperature: float = 0.7):
 
     kwargs: dict[str, Any] = {
         "model": MODEL,
         "messages": messages,
-        "temperature": 0.7,
-        "max_completion_tokens": 1024,
+        "temperature": temperature,
+        "max_completion_tokens": 4096,
         "top_p": 1,
         "stream": False,
     }
