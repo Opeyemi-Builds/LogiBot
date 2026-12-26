@@ -1,0 +1,392 @@
+/**
+ * Voice client for LogiBot.
+ *
+ * Always-on microphone: a ScriptProcessor measures loudness per frame and a
+ * small energy VAD decides when the user starts/stops speaking. The captured
+ * utterance is resampled to 16 kHz mono WAV and sent to the backend WebSocket
+ * for Whisper transcription. Replies come back as WAV files played through an
+ * <audio> element; capture is paused while LogiBot talks.
+ */
+
+export type VoiceStatus =
+  | "idle"
+  | "connecting"
+  | "listening"
+  | "capturing"
+  | "thinking"
+  | "speaking"
+  | "error";
+
+export interface VoiceMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  text: string;
+  at: number;
+  audioUrl?: string;
+}
+
+export interface VoiceState {
+  status: VoiceStatus;
+  connected: boolean;
+  listening: boolean;
+  level: number; // 0..1 mic level
+  messages: VoiceMessage[];
+  error: string | null;
+  muted: boolean;
+}
+
+const API_KEY = process.env.NEXT_PUBLIC_LOGIBOT_API_KEY ?? "";
+const BACKEND = process.env.NEXT_PUBLIC_LOGIBOT_API ?? "http://127.0.0.1:8000";
+
+const FRAME_SAMPLES = 1024;
+const SPEECH_ON = 0.03;
+const SPEECH_OFF = 0.016;
+const SILENCE_MS = 1100;
+const MIN_SPEECH_MS = 400;
+const MAX_SPEECH_MS = 12000;
+// Noise floor: rolling average of non-speech frames. Speech must clear it by
+// a margin, otherwise room hum / mic hiss triggers empty captures.
+const NOISE_ADAPT = 0.002;
+const SPEECH_MARGIN = 2.2;
+
+interface Handlers {
+  onState: (patch: Partial<VoiceState>) => void;
+  onMessage: (message: VoiceMessage) => void;
+}
+
+let counter = 0;
+const nextId = () => `m${++counter}`;
+
+export class VoiceClient {
+  private ws: WebSocket | null = null;
+  private stream: MediaStream | null = null;
+  private ctx: AudioContext | null = null;
+  private node: ScriptProcessorNode | null = null;
+  private source: MediaStreamAudioSourceNode | null = null;
+
+  private handlers: Handlers;
+  private speaking = false;
+  private muted = false;
+
+  private capturing = false;
+  private speechStart = 0;
+  private lastSpeechAt = 0;
+  private chunks: Float32Array[] = [];
+  private noiseFloor = 0.006;
+
+  private audioEl: HTMLAudioElement | null = null;
+  private pendingText: string | null = null;
+
+  constructor(handlers: Handlers) {
+    this.handlers = handlers;
+    if (typeof window !== "undefined") {
+      this.audioEl = new Audio();
+      this.audioEl.autoplay = true;
+      this.audioEl.onended = () => this.onSpeechEnd();
+    }
+  }
+
+  private wsUrl() {
+    const base = new URL(BACKEND);
+    base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+    base.pathname = "/api/ws/voice";
+    if (API_KEY) base.searchParams.set("api_key", API_KEY);
+    return base.toString();
+  }
+
+  private apiUrl(path: string) {
+    return `${BACKEND}${path}`;
+  }
+
+  async connect() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+    this.handlers.onState({ status: "connecting", error: null });
+
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(this.wsUrl());
+      this.ws = ws;
+      ws.onopen = () => {
+        this.handlers.onState({ connected: true });
+        resolve();
+      };
+      ws.onerror = () => {
+        this.handlers.onState({
+          error: "Cannot reach LogiBot. Is the server running?",
+          status: "error",
+          connected: false,
+        });
+        reject(new Error("ws error"));
+      };
+      ws.onclose = () => {
+        this.handlers.onState({ connected: false });
+        if (!this.ctx) this.handlers.onState({ status: "idle" });
+      };
+      ws.onmessage = (ev) => this.onWsMessage(ev);
+    });
+  }
+
+  async startMic() {
+    if (this.ctx) return;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+      video: false,
+    });
+    this.stream = stream;
+
+    const ctx = new AudioContext();
+    this.ctx = ctx;
+    const source = ctx.createMediaStreamSource(stream);
+    this.source = source;
+
+    const node = ctx.createScriptProcessor(FRAME_SAMPLES, 1, 1);
+    this.node = node;
+    node.onaudioprocess = (e) => this.onFrame(e.inputBuffer.getChannelData(0));
+    source.connect(node);
+    node.connect(ctx.destination);
+
+    this.handlers.onState({ status: "listening", listening: true, error: null });
+  }
+
+  stopMic() {
+    this.node?.disconnect();
+    this.source?.disconnect();
+    this.ctx?.close();
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.node = null;
+    this.source = null;
+    this.ctx = null;
+    this.stream = null;
+    this.resetCapture();
+    this.handlers.onState({ listening: false, status: "idle", level: 0 });
+  }
+
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    if (muted) this.resetCapture();
+    this.handlers.onState({ muted });
+  }
+
+  private resetCapture() {
+    this.capturing = false;
+    this.chunks = [];
+    this.speechStart = 0;
+    this.lastSpeechAt = 0;
+  }
+
+  private onFrame(input: Float32Array) {
+    if (this.speaking || this.muted) {
+      if (this.capturing) this.resetCapture();
+      return;
+    }
+
+    let sum = 0;
+    for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+    const rms = Math.sqrt(sum / input.length);
+    this.handlers.onState({ level: Math.min(1, rms * 12) });
+
+    const now = performance.now();
+    const threshold = Math.max(SPEECH_ON, this.noiseFloor * SPEECH_MARGIN);
+    if (rms < threshold) {
+      // Track the ambient level slowly so a noisy room raises the bar.
+      this.noiseFloor = this.noiseFloor * (1 - NOISE_ADAPT) + rms * NOISE_ADAPT;
+    }
+    if (!this.capturing) {
+      if (rms > threshold) {
+        this.capturing = true;
+        this.speechStart = now;
+        this.lastSpeechAt = now;
+        this.chunks = [new Float32Array(input)];
+        this.handlers.onState({ status: "capturing" });
+      }
+      return;
+    }
+
+    this.chunks.push(new Float32Array(input));
+    if (rms > Math.min(SPEECH_OFF, threshold)) this.lastSpeechAt = now;
+
+    const speakingFor = now - this.speechStart;
+    const silentFor = now - this.lastSpeechAt;
+    if ((silentFor > SILENCE_MS && speakingFor >= MIN_SPEECH_MS) || speakingFor > MAX_SPEECH_MS) {
+      this.finishCapture();
+    }
+  }
+
+  private finishCapture() {
+    const chunks = this.chunks;
+    const sampleRate = this.ctx?.sampleRate ?? 48000;
+    this.resetCapture();
+
+    if (!chunks.length || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    const merged = new Float32Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+
+    // Drop utterances that are mostly silence (pure noise capture).
+    let peak = 0;
+    for (let i = 0; i < merged.length; i++) peak = Math.max(peak, Math.abs(merged[i]));
+    if (peak < 0.02) {
+      this.handlers.onState({ status: this.ctx ? "listening" : "idle" });
+      return;
+    }
+
+    const wav = encodeWav(merged, sampleRate, 16000);
+    this.handlers.onState({ status: "thinking", error: null });
+    this.ws.send(
+      JSON.stringify({ type: "audio", filename: "recording.wav", data: base64FromBytes(wav) }),
+    );
+  }
+
+  sendText(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.pendingText = trimmed;
+    this.handlers.onState({ status: "thinking", error: null });
+    this.ws.send(JSON.stringify({ type: "text", text: trimmed, speak: true }));
+  }
+
+  private onWsMessage(ev: MessageEvent) {
+    let msg: { type: string; [k: string]: unknown };
+    try {
+      msg = JSON.parse(ev.data as string);
+    } catch {
+      return;
+    }
+
+    if (msg.type === "ready") {
+      this.handlers.onState({ connected: true });
+      return;
+    }
+
+    if (msg.type === "status") {
+      const stage = String(msg.stage ?? "");
+      if (stage === "speaking") this.handlers.onState({ status: "speaking" });
+      else this.handlers.onState({ status: "thinking" });
+      return;
+    }
+
+    if (msg.type === "error") {
+      this.handlers.onState({
+        error: String(msg.detail ?? "Something went wrong."),
+        status: this.ctx ? "listening" : "idle",
+      });
+      return;
+    }
+
+    if (msg.type === "event") {
+      if (msg.reminder) this.pushMessage("system", `Reminder: ${String(msg.message ?? "")}`);
+      else if (msg.briefing) this.pushMessage("system", "Your daily briefing is ready.");
+      return;
+    }
+
+    if (msg.type === "reply") {
+      const spoken = String(msg.transcription ?? "").trim();
+      if (spoken && spoken !== this.pendingText) {
+        this.pushMessage("user", spoken);
+      } else if (this.pendingText) {
+        this.pushMessage("user", this.pendingText);
+      }
+      this.pendingText = null;
+
+      const reply = String(msg.bot_reply ?? "");
+      const speech = msg.speech as { audio_url?: string } | null;
+      this.pushMessage("assistant", reply, speech?.audio_url);
+      this.playReply(speech?.audio_url);
+    }
+  }
+
+  private pushMessage(role: VoiceMessage["role"], text: string, audioUrl?: string) {
+    if (!text.trim()) return;
+    this.handlers.onMessage({ id: nextId(), role, text, at: Date.now(), audioUrl });
+  }
+
+  private playReply(audioUrl?: string) {
+    if (!audioUrl || !this.audioEl) {
+      this.onSpeechEnd();
+      return;
+    }
+    this.speaking = true;
+    this.handlers.onState({ status: "speaking" });
+    this.audioEl.src = audioUrl.startsWith("http") ? audioUrl : `${BACKEND}${audioUrl}`;
+    this.audioEl.play().catch(() => this.onSpeechEnd());
+  }
+
+  private onSpeechEnd() {
+    this.speaking = false;
+    if (this.pendingText !== null) return;
+    this.handlers.onState({ status: this.ctx ? "listening" : "idle" });
+  }
+
+  disconnect() {
+    this.speaking = true; // suppress the onended handler
+    this.stopMic();
+    this.ws?.close();
+    this.ws = null;
+    this.audioEl?.pause();
+    this.handlers.onState({ connected: false, status: "idle" });
+  }
+}
+
+/** Linear-interpolated downsample + 16-bit PCM WAV encoder. */
+function encodeWav(samples: Float32Array, inRate: number, outRate: number): Uint8Array {
+  const ratio = inRate / outRate;
+  const outLen = Math.floor(samples.length / ratio);
+  const out = new Int16Array(outLen);
+
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = samples[idx] ?? 0;
+    const b = samples[idx + 1] ?? a;
+    const s = a + (b - a) * frac;
+    out[i] = Math.max(-1, Math.min(1, s)) * 0x7fff;
+  }
+
+  const bytesPerSample = 2;
+  const dataSize = outLen * bytesPerSample;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, outRate, true);
+  view.setUint32(28, outRate * bytesPerSample, true);
+  view.setUint16(32, bytesPerSample, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+
+  let p = 44;
+  for (let i = 0; i < outLen; i++) {
+    view.setInt16(p, out[i], true);
+    p += 2;
+  }
+  return new Uint8Array(buffer);
+}
+
+function base64FromBytes(bytes: Uint8Array): string {
+  let binary = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
