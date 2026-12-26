@@ -67,7 +67,7 @@ def generate_reply(messages: list[dict], max_rounds: int = 12) -> str:
                     "content": json.dumps(result),
                 }
             )
-            print("TOOL CALL:", fn_name, fn_args, "-> RESULT:", result)
+            
 
 
     raise HTTPException(
