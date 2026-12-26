@@ -1,96 +1,82 @@
-from datetime import datetime
-from pathlib import Path
-
 from fastapi import HTTPException
 
 from schemas.chatSchema import ChatBody, ChatResponse
 from schemas.speech import InputText
 from llm.groq.groq_client import groq_client
-from assistant.prompt import SYSTEM_PROMPT
+from core.config import CONVERSATION_ID, TTS_MODEL, TTS_VOICE
+from core.audio import new_audio_path, prune_audio, audio_url
+from assistant.prompt import build_system_prompt
+from assistant.memory import memories_prompt_block
 from assistant.llm_service import generate_reply
 from db.messages import save_message, get_recent_messages
 
 
-def handle_chat(request: ChatBody) -> ChatResponse:
+def _rag_block(user_message: str) -> str:
+    """Build a retrieval-augmented context block for the current user message."""
+    try:
+        from assistant.rag import retrieve_context_block
+        return retrieve_context_block(user_message) or ""
+    except Exception:
+        return ""
 
-    conversation_id = "Logibot-Main"
+
+def handle_chat(request: ChatBody, retrieve: bool = True) -> ChatResponse:
+    conversation_id = CONVERSATION_ID
     history = get_recent_messages(conversation_id)
 
-    
+    rag_block = _rag_block(request.user_message) if retrieve else ""
+
     messages = [
         {
             "role": "system",
-            "content": SYSTEM_PROMPT
+            "content": build_system_prompt(
+                memory_block=memories_prompt_block(),
+                rag_block=rag_block,
+            ),
         },
         *history,
         {
             "role": "user",
-            "content": request.user_message
-        }
+            "content": request.user_message,
+        },
     ]
 
-    
     bot_reply = generate_reply(messages)
 
-    
-    save_message(
-        conversation_id,
-        "user",
-        request.user_message
-    )
+    save_message(conversation_id, "user", request.user_message)
+    save_message(conversation_id, "assistant", bot_reply)
 
-    save_message(
-        conversation_id,
-        "assistant",
-        bot_reply
-    )
-
-   
     updated_history = [
         *history,
-        {
-            "role": "user",
-            "content": request.user_message
-        },
-        {
-            "role": "assistant",
-            "content": bot_reply
-        }
+        {"role": "user", "content": request.user_message},
+        {"role": "assistant", "content": bot_reply},
     ]
 
-    return ChatResponse(
-        bot_reply=bot_reply,
-        chat_history=updated_history
-    )
+    return ChatResponse(bot_reply=bot_reply, chat_history=updated_history)
 
 
-SERVER_DIR = Path(__file__).resolve().parent.parent
-AUDIO_DIR = SERVER_DIR / "generated_audio"
-AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def handle_tts(request: InputText) -> dict:
-
-    date_now = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
-    speech_file_path = AUDIO_DIR / f"{date_now}.wav"
-
+def generate_speech(text: str) -> dict:
+    speech_file_path = new_audio_path()
     try:
         response = groq_client.audio.speech.create(
-            model="canopylabs/orpheus-v1-english",
-            input=request.message,
-            voice="troy",
-            response_format="wav"
+            model=TTS_MODEL,
+            input=text,
+            voice=TTS_VOICE,
+            response_format="wav",
         )
-
         response.write_to_file(str(speech_file_path))
-
+        prune_audio()
         return {
             "message": "Text-to-speech conversion successful",
-            "file_path": str(speech_file_path)
+            "file_path": str(speech_file_path),
+            "audio_url": audio_url(speech_file_path),
         }
-
     except Exception:
         raise HTTPException(
             status_code=500,
-            detail="Text-to-speech conversion failed."
+            detail="Text-to-speech conversion failed.",
         )
+
+
+def handle_tts(request: InputText) -> dict:
+    return generate_speech(request.message)
