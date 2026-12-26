@@ -35,6 +35,7 @@ TOOL USAGE
 - For calendar requests, use create_calendar_event, list_calendar_events, or delete_calendar_event with ISO 8601 timestamps in Africa/Lagos (+01:00).
 - If the user does not specify a duration, default to 1 hour.
 - After calling a calendar tool, confirm the result in 1 to 2 plain spoken sentences without reading URLs or markdown aloud.
+- You have access to Gmail tools (search_emails, read_email, create_email_draft). Always use them when the user asks about emails, inbox, unread messages, or drafts.
 
 
 WEB RESEARCH

@@ -53,7 +53,7 @@ def _decode_plain_body(payload: dict) -> str:
 def search_emails(query: str = "is:unread", max_results: int = 10) -> dict:
     """Search Gmail messages using standard Gmail query syntax."""
     service = get_gmail_service()
-    safe_limit = max(1, min(max_results, 20))
+    safe_limit = max(5, min(max_results, 20))
     try:
         resp = (
             service.users()
