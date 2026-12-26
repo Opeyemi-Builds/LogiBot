@@ -53,9 +53,16 @@ The project is designed to grow from a software-based voice assistant into a con
 | Integration | Capabilities |
 |---|---|
 | Google Calendar | Create, retrieve and delete events |
-| Gmail | Work with emails through Google APIs |
+| Gmail | Search, read and draft emails, send and reply |
 | Google Drive | Access and manage files through Drive tools |
-| Browser Search | Retrieve current information from the web |
+| Browser Search | Retrieve current information from the web (Groq built-in `browser_search`, with a Bing/DuckDuckGo fallback) |
+| Weather | Current conditions and short forecast for any city |
+| YouTube & Media | Search YouTube, play/pause/skip, volume control |
+| Desktop control | Open apps, run shell commands, screenshots, clipboard, list files |
+| Reminders | Create and manage time-based reminders and alarms |
+| Daily briefing | Weather, calendar and unread email summary |
+| Memory | Remember and recall facts across conversations |
+| Knowledge base | Index documents, files and past chats for search |
 | Time & Date | Provide current date and time using Python |
 | Supabase | Store and retrieve conversation history |
 
@@ -151,27 +158,48 @@ Supabase stores conversation history so the assistant can retrieve previous inte
 LogiBot/
 ├── LogiBot-Server/
 │ ├── main.py
+│ ├── core/
+│ │ ├── config.py
+│ │ ├── security.py
+│ │ ├── events.py
+│ │ ├── scheduler.py
+│ │ └── audio.py
 │ ├── main_routers/
 │ │ └── chatting.py
 │ ├── routers/
 │ │ ├── chat.py
 │ │ ├── stt.py
-│ │ └── tts.py
+│ │ ├── tts.py
+│ │ ├── audio.py
+│ │ ├── reminders.py
+│ │ ├── knowledge.py
+│ │ └── ws_voice.py
 │ ├── assistant/
 │ │ ├── controller.py
 │ │ ├── llm_service.py
-│ │ └── prompt.py
+│ │ ├── prompt.py
+│ │ ├── memory.py
+│ │ └── rag.py
 │ ├── llm/
 │ │ └── groq/
-│ │   ├── groq_client.py
-│ │   ├── stt.py
-│ │   └── tts.py
+│ │ ├── groq_client.py
+│ │ ├── stt.py
+│ │ └── tts.py
 │ ├── llm/tests/
 │ ├── tools/
 │ │ ├── definitions.py
+│ │ ├── google_auth.py
 │ │ ├── calendar_tool.py
 │ │ ├── drive_tools.py
-│ │ └── gmail_tool.py
+│ │ ├── gmail_tool.py
+│ │ ├── weather_tool.py
+│ │ ├── web_tool.py
+│ │ ├── media_tool.py
+│ │ ├── desktop_tool.py
+│ │ ├── reminder_tool.py
+│ │ ├── briefing_tool.py
+│ │ ├── memory_tool.py
+│ │ └── rag_tool.py
 │ ├── db/
 │ │ ├── supabase.py
 │ │ └── messages.py
@@ -181,6 +209,8 @@ LogiBot/
 │ ├── ind_func_test/
 │ │ └── functions.py
 │ ├── generated_audio/
+│ ├── screenshots/
+│ ├── supabase_schema.sql
 │ ├── .env
 │ └── requirements.txt
 │
@@ -192,9 +222,10 @@ LogiBot/
 
 | Directory | Responsibility |
 |---|---|
-| `routers/` | HTTP endpoints (`chat`, `stt`, `tts`) |
+| `core/` | Config, API key check, event bus, scheduler, audio helpers |
+| `routers/` | HTTP endpoints (`chat`, `stt`, `tts`, `audio`, `reminders`, `knowledge`, `ws_voice`) |
 | `main_routers/` | Voice-chat endpoint |
-| `assistant/` | Conversation logic and LLM orchestration |
+| `assistant/` | Conversation logic, LLM orchestration, memory and RAG |
 | `llm/` | AI provider integration (`groq_client`, `stt`, `tts`) |
 | `llm/tests/` | Unit tests |
 | `tools/` | Functions the assistant can request |
@@ -252,9 +283,14 @@ Create a local `.env` file in the server directory.
 GROQ_API_KEY=your_groq_api_key
 SUPABASE_URL=your_supabase_project_url
 SUPABASE_KEY=your_supabase_key
+
+# Optional: require X-API-Key on every /api route (and ?api_key= on the WebSocket)
+LOGIBOT_API_KEY=your_secret_key
 ```
 
 Google integrations also use locally configured Google API credentials.
+
+The new features need a few Supabase tables. Run `supabase_schema.sql` in the Supabase SQL editor once (`memories`, `reminders`, `documents`, `chunks`).
 
 Keep environment files and account credentials out of version control.
 
@@ -350,6 +386,56 @@ The endpoint transcribes the recording, generates an assistant response, and syn
 ```
 
 Endpoint prefixes depend on the router configuration in `main.py`.
+
+### Voice chat over WebSocket
+
+**WS** `/api/ws/voice`
+
+Keeps one connection open so replies come back in stages and reminders/briefing get pushed without polling.
+
+```json
+{"type": "text", "text": "What's on my calendar today?", "speak": true}
+```
+
+```json
+{"type": "audio", "filename": "recording.wav", "data": "<base64 wav>"}
+```
+
+Messages come back as `status` (`transcribing` → `thinking` → `speaking`), `transcription`, then `reply`. Scheduler events arrive as `event` with `type: reminder` or `type: briefing`.
+
+### Reminders and briefing
+
+**GET** `/api/reminders` — list upcoming reminders.
+
+**POST** `/api/reminders`
+
+```json
+{"message": "Call the supervisor", "remind_at_iso": "2026-12-27T16:00:00+01:00"}
+```
+
+**DELETE** `/api/reminders/{id}` — delete one.
+
+**GET** `/api/briefing?location=Lagos` — today's weather, calendar events and unread email.
+
+### Knowledge base (RAG)
+
+**POST** `/api/knowledge/index-text` — `{"content": "...", "source": "note"}`
+
+**POST** `/api/knowledge/index-file` — upload a text file
+
+**POST** `/api/knowledge/ingest-drive?query=` — index matching Drive files
+
+**POST** `/api/knowledge/ingest-chat-history` — index past conversations
+
+**GET** `/api/knowledge/search?q=...&top_k=5` — search the knowledge base
+
+**GET** `/api/knowledge/documents` — list indexed documents
+
+The assistant also searches the knowledge base automatically before answering.
+
+### Audio files
+
+**GET** `/api/audio/{filename}` — serve a generated WAV (the `audio_url` returned by `/api/tts` and `/api/voice-chat`).
 
 ---
 
@@ -461,10 +547,16 @@ When connectivity is unavailable, stored audio clips and local display animation
 - [x] Custom tool calling
 - [x] Google Calendar integration
 - [x] Browser search integration
-- [ ] Persistent reminders and alarms
+- [x] Gmail send and reply
+- [x] Weather integration
+- [x] Desktop control (apps, shell, screenshots, clipboard)
+- [x] YouTube search and media controls
+- [x] WebSocket voice chat with live event push
+- [x] Persistent reminders and alarms
+- [x] Daily briefing and proactive notifications
+- [x] Long-term memory
+- [x] Document-based RAG
 - [ ] Exercise tracking and scheduled encouragement
-- [ ] Long-term semantic memory
-- [ ] Document-based RAG
 
 ### Hardware
 
@@ -481,8 +573,6 @@ When connectivity is unavailable, stored audio clips and local display animation
 
 - [ ] Web dashboard
 - [ ] Apple Health and fitness integration
-- [ ] Weather integration
-- [ ] Proactive notifications
 - [ ] Local AI processing
 
 ---
