@@ -1,6 +1,5 @@
 import json
 from fastapi import HTTPException
-
 from llm.groq.groq_client import groq_client
 from tools.definitions import MODEL, TOOLS, TOOL_MAP
 
@@ -25,14 +24,6 @@ def generate_reply(messages: list[dict], max_rounds: int = 12) -> str:
         message = choice.message
         tool_calls = message.tool_calls
 
-        print(
-            "DEBUG:",
-            choice.finish_reason,
-            "tool_calls:",
-            bool(tool_calls),
-            "content:",
-            repr(message.content),
-        )
 
         if not tool_calls:
             if not message.content:

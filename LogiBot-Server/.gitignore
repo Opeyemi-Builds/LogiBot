@@ -4,3 +4,5 @@ __pycache__/
 /generated_audio
 credentials.json
 token.json
+generate_secrets
+generate_secrets.py

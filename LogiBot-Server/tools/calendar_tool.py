@@ -4,7 +4,10 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
-SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
+SCOPES = [
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/drive",
+]
 TOKEN_PATH = "token.json"
 CREDENTIALS_PATH = "credentials.json"
 DEFAULT_TZ = "Africa/Lagos"
@@ -101,3 +104,24 @@ def delete_calendar_event(event_id: str) -> dict:
     service = get_calendar_service()
     service.events().delete(calendarId="primary", eventId=event_id).execute()
     return {"status": "deleted", "event_id": event_id}
+
+
+#for google drive
+
+def get_drive_service():
+    creds = None
+    if os.path.exists(TOKEN_PATH):
+        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            if not os.path.exists(CREDENTIALS_PATH):
+                raise FileNotFoundError(
+                    "Missing credentials.json and valid token.json for Google Drive."
+                )
+            flow = InstalledAppFlow.from_client_secrets_file(CREDENTIALS_PATH, SCOPES)
+            creds = flow.run_local_server(port=0)
+
+        with open(TOKEN_PATH, "w", encoding="utf-8") as token_file:
+            token_file.write(creds.to_json())
