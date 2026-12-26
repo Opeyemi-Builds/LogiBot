@@ -14,8 +14,6 @@ from db.messages import save_message, get_recent_messages
 def handle_chat(request: ChatBody) -> ChatResponse:
 
     conversation_id = "Logibot-Main"
-
-    
     history = get_recent_messages(conversation_id)
 
     

@@ -2,3 +2,5 @@
 .env
 __pycache__/
 /generated_audio
+credentials.json
+token.json
