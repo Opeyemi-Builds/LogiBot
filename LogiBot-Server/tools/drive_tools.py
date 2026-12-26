@@ -1,34 +1,13 @@
 import io
-from pathlib import Path
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
+
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseUpload
 
-SCOPES = [
-    "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/drive",
-]
+from tools.google_auth import get_google_service
 
 
-def get_drive_service(credentials_path: str = "credentials.json", token_path: str = "token.json"):
-    creds = None
-    token_file = Path(token_path)
-
-    if token_file.exists():
-        creds = Credentials.from_authorized_user_file(str(token_file), SCOPES)
-
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(credentials_path, SCOPES)
-            creds = flow.run_local_server(port=0)
-        token_file.write_text(creds.to_json(), encoding="utf-8")
-
-    return build("drive", "v3", credentials=creds)
+def get_drive_service():
+    return get_google_service("drive", "v3")
 
 
 def search_drive_files(query: str = "", page_size: int = 10) -> dict:

@@ -1,30 +1,13 @@
-SCOPES = [
-    "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/gmail.modify",  # read/search/labels + drafts; omit send unless needed
-]
 import base64
 from email.message import EmailMessage
-from pathlib import Path
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
+
 from googleapiclient.errors import HttpError
 
-GMAIL_SCOPES = [
-    "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/gmail.modify",
-]
+from tools.google_auth import get_google_service
 
 
-def get_gmail_service(token_path: str = "token.json"):
-    token_file = Path(token_path)
-    creds = Credentials.from_authorized_user_file(str(token_file), GMAIL_SCOPES)
-    if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-        token_file.write_text(creds.to_json(), encoding="utf-8")
-    return build("gmail", "v1", credentials=creds)
+def get_gmail_service():
+    return get_google_service("gmail", "v1")
 
 
 def _extract_headers(payload: dict) -> dict:
@@ -34,6 +17,7 @@ def _extract_headers(payload: dict) -> dict:
         "to": headers.get("to", ""),
         "subject": headers.get("subject", ""),
         "date": headers.get("date", ""),
+        "message_id": headers.get("message-id", ""),
     }
 
 
@@ -53,7 +37,7 @@ def _decode_plain_body(payload: dict) -> str:
 def search_emails(query: str = "is:unread", max_results: int = 10) -> dict:
     """Search Gmail messages using standard Gmail query syntax."""
     service = get_gmail_service()
-    safe_limit = max(5, min(max_results, 20))
+    safe_limit = max(1, min(max_results, 20))
     try:
         resp = (
             service.users()
@@ -107,7 +91,10 @@ def read_email(message_id: str, max_chars: int = 3000) -> dict:
         return {
             "id": msg["id"],
             "thread_id": msg.get("threadId"),
-            **hdrs,
+            "from": hdrs["from"],
+            "to": hdrs["to"],
+            "subject": hdrs["subject"],
+            "date": hdrs["date"],
             "body": text[:max_chars],
             "truncated": len(text) > max_chars,
         }
@@ -131,5 +118,90 @@ def create_email_draft(to: str, subject: str, body: str) -> dict:
             .execute()
         )
         return {"status": "draft_created", "draft_id": draft.get("id")}
+    except HttpError as exc:
+        return {"error": f"Gmail API error ({exc.resp.status}): {exc._get_reason()}"}
+
+
+def send_email(to: str, subject: str, body: str, cc: str = "", bcc: str = "") -> dict:
+    """Send a plain-text email immediately."""
+    if not to or "@" not in to:
+        return {"error": "A valid recipient email address is required."}
+    service = get_gmail_service()
+    mime = EmailMessage()
+    mime["To"] = to
+    if cc:
+        mime["Cc"] = cc
+    if bcc:
+        mime["Bcc"] = bcc
+    mime["Subject"] = subject
+    mime.set_content(body)
+    encoded = base64.urlsafe_b64encode(mime.as_bytes()).decode("utf-8")
+    try:
+        sent = (
+            service.users()
+            .messages()
+            .send(userId="me", body={"raw": encoded})
+            .execute()
+        )
+        return {
+            "status": "sent",
+            "message_id": sent.get("id"),
+            "thread_id": sent.get("threadId"),
+            "to": to,
+            "subject": subject,
+        }
+    except HttpError as exc:
+        return {"error": f"Gmail API error ({exc.resp.status}): {exc._get_reason()}"}
+
+
+def reply_to_email(message_id: str, body: str, to: str = "", subject: str = "") -> dict:
+    """Reply to an existing message. Reads the original to get headers/thread."""
+    service = get_gmail_service()
+    try:
+        original = (
+            service.users()
+            .messages()
+            .get(userId="me", id=message_id, format="metadata",
+                 metadataHeaders=["From", "Subject", "Message-ID"])
+            .execute()
+        )
+    except HttpError as exc:
+        return {"error": f"Gmail API error ({exc.resp.status}): {exc._get_reason()}"}
+
+    hdrs = _extract_headers(original.get("payload", {}))
+    recipient = to or hdrs.get("from", "")
+    subj = subject or hdrs.get("subject", "")
+    if subj and not subj.lower().startswith("re:"):
+        subj = f"Re: {subj}"
+
+    mime = EmailMessage()
+    mime["To"] = recipient
+    mime["Subject"] = subj
+    if hdrs.get("message_id"):
+        mime["In-Reply-To"] = hdrs["message_id"]
+        mime["References"] = hdrs["message_id"]
+    mime.set_content(body)
+    encoded = base64.urlsafe_b64encode(mime.as_bytes()).decode("utf-8")
+
+    try:
+        sent = (
+            service.users()
+            .messages()
+            .send(
+                userId="me",
+                body={
+                    "raw": encoded,
+                    "threadId": original.get("threadId"),
+                },
+            )
+            .execute()
+        )
+        return {
+            "status": "sent",
+            "message_id": sent.get("id"),
+            "thread_id": sent.get("threadId"),
+            "to": recipient,
+            "subject": subj,
+        }
     except HttpError as exc:
         return {"error": f"Gmail API error ({exc.resp.status}): {exc._get_reason()}"}
