@@ -41,8 +41,8 @@ const BACKEND = process.env.NEXT_PUBLIC_LOGIBOT_API ?? "http://127.0.0.1:8000";
 const FRAME_SAMPLES = 1024;
 const SPEECH_ON = 0.03;
 const SPEECH_OFF = 0.016;
-const SILENCE_MS = 1100;
-const MIN_SPEECH_MS = 400;
+const SILENCE_MS = 650;
+const MIN_SPEECH_MS = 300;
 const MAX_SPEECH_MS = 12000;
 // Noise floor: rolling average of non-speech frames. Speech must clear it by
 // a margin, otherwise room hum / mic hiss triggers empty captures.

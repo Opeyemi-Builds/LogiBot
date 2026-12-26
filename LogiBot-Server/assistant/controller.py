@@ -8,7 +8,13 @@ from core.audio import new_audio_path, prune_audio, audio_url
 from assistant.prompt import build_system_prompt
 from assistant.memory import memories_prompt_block
 from assistant.llm_service import generate_reply
-from db.messages import save_message, get_recent_messages
+from db.messages import (
+    save_message,
+    get_cached_history,
+    append_cached,
+)
+
+from core.config import HISTORY_LIMIT
 
 
 def _rag_block(user_message: str) -> str:
@@ -20,31 +26,36 @@ def _rag_block(user_message: str) -> str:
         return ""
 
 
-def handle_chat(request: ChatBody, retrieve: bool = True) -> ChatResponse:
-    conversation_id = CONVERSATION_ID
-    history = get_recent_messages(conversation_id)
+def build_chat_messages(user_message: str, retrieve: bool = True) -> tuple[str, list[dict], list[dict]]:
+    """Assemble (system_prompt, history, full_messages) for one turn.
 
-    rag_block = _rag_block(request.user_message) if retrieve else ""
+    History is served from the in-process cache after the first fetch so a
+    voice turn costs one Supabase read instead of three.
+    """
+    history = get_cached_history(CONVERSATION_ID, limit=HISTORY_LIMIT)
+    rag_block = _rag_block(user_message) if retrieve else ""
 
+    system = build_system_prompt(
+        memory_block=memories_prompt_block(),
+        rag_block=rag_block,
+    )
     messages = [
-        {
-            "role": "system",
-            "content": build_system_prompt(
-                memory_block=memories_prompt_block(),
-                rag_block=rag_block,
-            ),
-        },
+        {"role": "system", "content": system},
         *history,
-        {
-            "role": "user",
-            "content": request.user_message,
-        },
+        {"role": "user", "content": user_message},
     ]
+    return system, history, messages
+
+
+def handle_chat(request: ChatBody, retrieve: bool = True) -> ChatResponse:
+    _, history, messages = build_chat_messages(request.user_message, retrieve=retrieve)
 
     bot_reply = generate_reply(messages)
 
-    save_message(conversation_id, "user", request.user_message)
-    save_message(conversation_id, "assistant", bot_reply)
+    save_message(CONVERSATION_ID, "user", request.user_message)
+    save_message(CONVERSATION_ID, "assistant", bot_reply)
+    append_cached(CONVERSATION_ID, "user", request.user_message)
+    append_cached(CONVERSATION_ID, "assistant", bot_reply)
 
     updated_history = [
         *history,

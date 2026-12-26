@@ -3,6 +3,9 @@ import logging
 
 from db.supabase import supabase
 from core.config import CONVERSATION_ID
+from core.cache import get_or_set, invalidate
+
+_MEM_KEY = "memories"
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +45,7 @@ def remember_fact(content: str, category: str = "general") -> dict:
             )
             .execute()
         ).data
+        invalidate(_MEM_KEY)
         return {"status": "remembered", "id": row[0]["id"] if row else None, "content": content}
     except Exception:
         logger.exception("Failed to store memory")
@@ -49,6 +53,10 @@ def remember_fact(content: str, category: str = "general") -> dict:
 
 
 def get_memories() -> list[dict]:
+    return get_or_set(_MEM_KEY, 120, _load_memories)
+
+
+def _load_memories() -> list[dict]:
     try:
         rows = (
             supabase.table(TABLE)
@@ -72,6 +80,7 @@ def list_memories() -> dict:
 def forget_memory(memory_id: str) -> dict:
     try:
         supabase.table(TABLE).delete().eq("id", memory_id).execute()
+        invalidate(_MEM_KEY)
         return {"status": "forgotten", "id": memory_id}
     except Exception:
         logger.exception("Failed to forget memory")
