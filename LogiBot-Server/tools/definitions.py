@@ -10,6 +10,7 @@ from tools.drive_tools import (
     update_drive_file,
     delete_drive_file,
 )
+from tools.gmail_tool import create_email_draft, read_email, search_emails
 
 
 MODEL = "openai/gpt-oss-20b"
@@ -174,3 +175,63 @@ TOOL_MAP = {
     "delete_drive_file": delete_drive_file,
 }
 
+
+
+GMAIL_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_emails",
+            "description": "Search Gmail messages using Gmail search syntax (e.g. 'is:unread', 'from:bank').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Gmail search query."},
+                    "max_results": {"type": "integer", "description": "Max messages (1-20)."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_email",
+            "description": "Read a Gmail message by ID.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_id": {"type": "string", "description": "Gmail message ID."},
+                    "max_chars": {"type": "integer", "description": "Max body chars to return."},
+                },
+                "required": ["message_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_email_draft",
+            "description": "Create an email draft in Gmail without sending it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "Recipient email address."},
+                    "subject": {"type": "string", "description": "Email subject."},
+                    "body": {"type": "string", "description": "Plain-text email body."},
+                },
+                "required": ["to", "subject", "body"],
+            },
+        },
+    },
+]
+
+TOOLS.extend(GMAIL_TOOLS)
+
+TOOL_MAP.update(
+    {
+        "search_emails": search_emails,
+        "read_email": read_email,
+        "create_email_draft": create_email_draft,
+    }
+)
