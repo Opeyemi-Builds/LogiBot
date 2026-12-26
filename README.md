@@ -150,41 +150,39 @@ Supabase stores conversation history so the assistant can retrieve previous inte
 ```text
 LogiBot/
 ├── LogiBot-Server/
-│   ├── main.py
-│   │
-│   ├── routers/
-│   │   ├── chat.py
-│   │   └── speech.py
-│   │
-│   ├── assistant/
-│   │   ├── controller.py
-│   │   ├── llm_service.py
-│   │   └── prompts.py
-│   │
-│   ├── llm/
-│   │   └── groq/
-│   │       └── groq_client.py
-│   │
-│   ├── tools/
-│   │   ├── definitions.py
-│   │   ├── calendar_tool.py
-│   │   ├── drive_tool.py
-│   │   └── gmail_tool.py
-│   │
-│   ├── db/
-│   │   ├── supabase.py
-│   │   └── messages.py
-│   │
-│   ├── schemas/
-│   │   ├── chatSchema.py
-│   │   └── speech.py
-│   │
-│   ├── ind_func_test/
-│   │   └── functions.py
-│   │
-│   ├── generated_audio/
-│   ├── .env.example
-│   └── requirements.txt
+│ ├── main.py
+│ ├── main_routers/
+│ │ └── chatting.py
+│ ├── routers/
+│ │ ├── chat.py
+│ │ ├── stt.py
+│ │ └── tts.py
+│ ├── assistant/
+│ │ ├── controller.py
+│ │ ├── llm_service.py
+│ │ └── prompt.py
+│ ├── llm/
+│ │ └── groq/
+│ │   ├── groq_client.py
+│ │   ├── stt.py
+│ │   └── tts.py
+│ ├── llm/tests/
+│ ├── tools/
+│ │ ├── definitions.py
+│ │ ├── calendar_tool.py
+│ │ ├── drive_tools.py
+│ │ └── gmail_tool.py
+│ ├── db/
+│ │ ├── supabase.py
+│ │ └── messages.py
+│ ├── schemas/
+│ │ ├── chatSchema.py
+│ │ └── speech.py
+│ ├── ind_func_test/
+│ │ └── functions.py
+│ ├── generated_audio/
+│ ├── .env
+│ └── requirements.txt
 │
 ├── LogiBot-Firmware/
 └── README.md
@@ -194,9 +192,11 @@ LogiBot/
 
 | Directory | Responsibility |
 |---|---|
-| `routers/` | HTTP endpoints |
+| `routers/` | HTTP endpoints (`chat`, `stt`, `tts`) |
+| `main_routers/` | Voice-chat endpoint |
 | `assistant/` | Conversation logic and LLM orchestration |
-| `llm/` | AI provider integration |
+| `llm/` | AI provider integration (`groq_client`, `stt`, `tts`) |
+| `llm/tests/` | Unit tests |
 | `tools/` | Functions the assistant can request |
 | `db/` | Persistent storage |
 | `schemas/` | Data validation |
@@ -246,7 +246,7 @@ python -m pip install -r requirements.txt
 
 ### 4. Configure environment variables
 
-Create a local `.env` file using `.env.example` as a reference.
+Create a local `.env` file in the server directory.
 
 ```dotenv
 GROQ_API_KEY=your_groq_api_key
@@ -270,7 +270,7 @@ The API will be available at
 http://127.0.0.1:8000
 ```
 
-Interactive API documentation
+**Interactive API documentation**
 
 ```text
 http://127.0.0.1:8000/docs
