@@ -19,12 +19,37 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+# Whisper invents phrases on silence/noise ("Thank you.", "Thanks for watching!",
+# ".", " ..."). Those get dropped instead of being fed to the LLM as commands.
+_HALLUCINATION_PHRASES = {
+    "thank you", "thanks", "thanks for watching", "thank you for watching",
+    "thank you for watching!", "subtitles by", "amara.org", "you", "bye",
+    "thanks!", "okay.",
+}
+
+
+def _clean_transcript(text: str) -> str:
+    """Return a usable transcript, or "" if Whisper produced noise."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    # Too few real characters to be a spoken command.
+    if sum(ch.isalnum() for ch in t) < 2:
+        return ""
+    normalized = t.lower().strip(" .!?,;:\"'")
+    if normalized in _HALLUCINATION_PHRASES:
+        return ""
+    return t
+
+
 def _transcribe(audio_bytes: bytes, filename: str) -> str:
     transcription = groq_client.audio.transcriptions.create(
         model=STT_MODEL,
         file=(filename, audio_bytes),
+        language="en",
+        prompt="LogiBot is a personal AI assistant. The user gives short spoken commands about calendar, email, weather, reminders and files.",
     )
-    return transcription.text
+    return _clean_transcript(transcription.text)
 
 
 async def _sender(ws: WebSocket, sub):
