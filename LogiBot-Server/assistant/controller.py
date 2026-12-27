@@ -1,3 +1,7 @@
+import io as _io
+import re
+import wave
+
 from fastapi import HTTPException
 
 from schemas.chatSchema import ChatBody, ChatResponse
@@ -66,22 +70,82 @@ def handle_chat(request: ChatBody, retrieve: bool = True) -> ChatResponse:
     return ChatResponse(bot_reply=bot_reply, chat_history=updated_history)
 
 
+_CODE_FENCE = re.compile(r"```.*?```", re.S)
+_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_URL = re.compile(r"https?://\S+|www\.\S+")
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]+")
+_MD_MARKS = re.compile(r"[*_`#>|~]+")
+_SPACES = re.compile(r"\s+")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+
+
+def clean_for_speech(text: str) -> str:
+    """Strip things Orpheus mumbles or misreads: markdown, code, URLs, emoji."""
+    t = _CODE_FENCE.sub(" ", text or "")
+    t = _MD_LINK.sub(r"\1", t)
+    t = _URL.sub(" ", t)
+    t = _EMOJI.sub(" ", t)
+    t = _MD_MARKS.sub(" ", t)
+    return _SPACES.sub(" ", t).strip()
+
+
+def chunk_for_speech(text: str, max_chars: int = 320) -> list[str]:
+    """Split into sentence-sized chunks; short inputs halve the garble risk."""
+    if len(text) <= max_chars:
+        return [text] if text else []
+    chunks: list[str] = []
+    current = ""
+    for sentence in _SENTENCE_SPLIT.split(text):
+        candidate = f"{current} {sentence}".strip()
+        if len(candidate) <= max_chars or not current:
+            current = candidate
+        else:
+            chunks.append(current)
+            current = sentence
+        while len(current) > max_chars:
+            chunks.append(current[:max_chars])
+            current = current[max_chars:]
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _synth_wav(text: str) -> bytes:
+    response = groq_client.audio.speech.create(
+        model=TTS_MODEL,
+        input=text,
+        voice=TTS_VOICE,
+        response_format="wav",
+    )
+    return response.read()
+
+
 def generate_speech(text: str) -> dict:
     speech_file_path = new_audio_path()
+    chunks = chunk_for_speech(clean_for_speech(text))
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Nothing to speak.")
     try:
-        response = groq_client.audio.speech.create(
-            model=TTS_MODEL,
-            input=text,
-            voice=TTS_VOICE,
-            response_format="wav",
-        )
-        response.write_to_file(str(speech_file_path))
+        frames: list[bytes] = []
+        params = None
+        for chunk in chunks:
+            with wave.open(_io.BytesIO(_synth_wav(chunk)), "rb") as reader:
+                params = reader.getparams()
+                frames.append(reader.readframes(reader.getnframes()))
+        with wave.open(str(speech_file_path), "wb") as writer:
+            writer.setnchannels(params.nchannels)
+            writer.setsampwidth(params.sampwidth)
+            writer.setframerate(params.framerate)
+            for frame in frames:
+                writer.writeframes(frame)
         prune_audio()
         return {
             "message": "Text-to-speech conversion successful",
             "file_path": str(speech_file_path),
             "audio_url": audio_url(speech_file_path),
         }
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(
             status_code=500,

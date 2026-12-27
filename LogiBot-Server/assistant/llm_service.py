@@ -50,6 +50,7 @@ def generate_reply(messages: list[dict[str, Any]], max_rounds: int = 8) -> str:
     """Run the LLM conversation loop with automatic tool execution."""
     working_messages = list(messages)
     active_tools = TOOLS
+    retry_nudged = False
 
     for round_idx in range(max_rounds):
         try:
@@ -62,8 +63,37 @@ def generate_reply(messages: list[dict[str, Any]], max_rounds: int = 8) -> str:
             ) from exc
         except BadRequestError as exc:
             err_text = str(exc)
-            
-            if active_tools is TOOLS and "tool_use_failed" in err_text and "not in request.tools" not in err_text:
+
+            if "not in request.tools" in err_text:
+                # The model hallucinated a tool name Groq doesn't know about.
+                # Nudge it with a system message and retry once.
+                if not retry_nudged:
+                    retry_nudged = True
+                    logger.warning("Model called an unknown tool, retrying with nudge: %s", err_text)
+                    working_messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                "You called a tool that does not exist. Only call tools listed in your "
+                                "available tools, using their exact names. If none fits, answer directly."
+                            ),
+                        }
+                    )
+                    try:
+                        response = _call_groq(working_messages, active_tools)
+                    except (BadRequestError, RateLimitError) as retry_exc:
+                        logger.error("Groq retry after nudge failed: %s", retry_exc)
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Groq request failed: {retry_exc}",
+                        ) from retry_exc
+                else:
+                    logger.error("Groq BadRequestError: %s", err_text)
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Groq request failed: {exc}",
+                    ) from exc
+            elif active_tools is TOOLS and "tool_use_failed" in err_text:
                 logger.warning("Retrying with LOCAL_TOOLS after BadRequestError: %s", err_text)
                 active_tools = LOCAL_TOOLS
                 try:

@@ -24,6 +24,7 @@ from tools.web_tool import web_search, read_webpage
 from tools.media_tool import search_youtube, media_control
 from tools.desktop_tool import (
     open_app,
+    open_browser,
     run_command,
     take_screenshot,
     clipboard_read,
@@ -245,6 +246,11 @@ DESKTOP_TOOLS = [
         ["app_name"],
     ),
     _fn(
+        "open_browser",
+        "Open a website or URL in the user's default browser. Use this when asked to open the browser or a site. For looking up information on the web, use browser_search instead.",
+        {"url": {"type": "string", "description": "URL to open (e.g. 'youtube.com'). Omit for a blank browser window."}},
+    ),
+    _fn(
         "run_command",
         "Run a shell command on the user's computer and return stdout/stderr.",
         {
@@ -397,6 +403,7 @@ def _build_tool_map() -> dict:
         "search_youtube": search_youtube,
         "media_control": media_control,
         "open_app": open_app,
+        "open_browser": open_browser,
         "run_command": run_command,
         "take_screenshot": take_screenshot,
         "clipboard_read": clipboard_read,

@@ -19,11 +19,16 @@ router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
 def transcribe_audio(audio_bytes: bytes, filename: str) -> str:
+    # No prompt: Whisper echoes the prompt text back on silence/noise, which
+    # was the main source of hallucinated transcripts. language + temperature=0
+    # keep it from free-associating on ambiguous audio.
     transcription = groq_client.audio.transcriptions.create(
         model=STT_MODEL,
         file=(filename, audio_bytes),
+        language="en",
+        temperature=0.0,
     )
-    return transcription.text
+    return (transcription.text or "").strip()
 
 
 @router.post(

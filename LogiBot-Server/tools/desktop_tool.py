@@ -47,6 +47,24 @@ def open_app(app_name: str) -> dict:
         return {"error": f"Could not open '{app_name}': {exc}"}
 
 
+def open_browser(url: str = "", id: int | None = None, cursor: int | None = None) -> dict:
+    """Open a URL (or a blank browser window) in the default browser."""
+    url = (url or "").strip()
+    if not url:
+        return open_app("browser")
+    if "://" not in url:
+        url = "https://" + url
+    try:
+        if os.name == "nt":
+            subprocess.Popen(["cmd", "/c", "start", "", url], shell=False)
+        else:
+            import webbrowser
+            webbrowser.open(url)
+        return {"status": "opened", "url": url}
+    except Exception as exc:
+        return {"error": f"Could not open browser: {exc}"}
+
+
 def run_command(command: str, timeout: int = 60) -> dict:
     """Run a shell command and return its output. Use with care."""
     if not command or not command.strip():

@@ -14,6 +14,7 @@ from db.messages import save_message, append_cached
 from core.config import CONVERSATION_ID
 from schemas.chatSchema import ChatBody
 from llm.groq.groq_client import groq_client
+from routers.stt import transcribe_audio
 from core.config import STT_MODEL
 import asyncio
 
@@ -46,13 +47,7 @@ def _clean_transcript(text: str) -> str:
 
 
 def _transcribe(audio_bytes: bytes, filename: str) -> str:
-    transcription = groq_client.audio.transcriptions.create(
-        model=STT_MODEL,
-        file=(filename, audio_bytes),
-        language="en",
-        prompt="LogiBot is a personal AI assistant. The user gives short spoken commands about calendar, email, weather, reminders and files.",
-    )
-    return _clean_transcript(transcription.text)
+    return _clean_transcript(transcribe_audio(audio_bytes, filename))
 
 
 async def _persist(user_text: str, bot_reply: str) -> None:
