@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "LogiBot",
+  title: "LoGi",
   description: "Voice-first personal AI assistant by Zymic Systems.",
 };
 

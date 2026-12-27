@@ -57,12 +57,17 @@ def _transcribe(audio_bytes: bytes, filename: str) -> str:
     return _clean_transcript(transcribe_audio(audio_bytes, filename))
 
 
-async def _stream_turn(ws: WebSocket, messages: list[dict]) -> tuple[str, int]:
+async def _stream_turn(
+    ws: WebSocket,
+    messages: list[dict],
+    stop_flag: threading.Event,
+    interrupt_event: asyncio.Event,
+) -> tuple[str, int, bool]:
     """Run the LLM turn and push audio sentence-by-sentence as it streams.
 
-    Returns (bot_reply, chunks_sent). A short filler line is spoken in parallel
-    when a tool starts, so the user hears "checking the weather..." instead of
-    waiting in silence.
+    Returns (bot_reply, chunks_sent, interrupted). A short filler line is
+    spoken in parallel when a tool starts. When the client sends "interrupt"
+    (the user started talking over LogiBot) the turn is abandoned mid-stream.
     """
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -74,7 +79,7 @@ async def _stream_turn(ws: WebSocket, messages: list[dict]) -> tuple[str, int]:
         filler_sent = {"done": False}
 
         def on_tools(names: list[str]) -> None:
-            if filler_sent["done"]:
+            if stop_flag.is_set() or filler_sent["done"]:
                 return
             line = thinking_line(names)
             if not line:
@@ -82,15 +87,19 @@ async def _stream_turn(ws: WebSocket, messages: list[dict]) -> tuple[str, int]:
             filler_sent["done"] = True
 
             def speak_filler() -> None:
+                if stop_flag.is_set():
+                    return
                 chunk = synthesize_chunk(line)
-                if chunk:
+                if chunk and not stop_flag.is_set():
                     emit("chunk", {**chunk, "interim": True})
 
             threading.Thread(target=speak_filler, daemon=True).start()
 
         def on_sentence(sentence: str) -> None:
+            if stop_flag.is_set():
+                return
             chunk = synthesize_chunk(sentence)
-            if chunk:
+            if chunk and not stop_flag.is_set():
                 emit("chunk", {**chunk, "interim": False})
 
         try:
@@ -103,7 +112,18 @@ async def _stream_turn(ws: WebSocket, messages: list[dict]) -> tuple[str, int]:
     chunks_sent = 0
     reply = ""
     while True:
-        kind, payload = await queue.get()
+        getter = asyncio.create_task(queue.get())
+        interrupter = asyncio.create_task(interrupt_event.wait())
+        done, _ = await asyncio.wait(
+            {getter, interrupter}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if interrupter in done and interrupt_event.is_set():
+            getter.cancel()
+            stop_flag.set()
+            await task
+            return "", chunks_sent, True
+        interrupter.cancel()
+        kind, payload = getter.result()
         if kind == "chunk":
             await ws.send_json({"type": "speech_chunk", **payload})
             chunks_sent += 1
@@ -114,7 +134,8 @@ async def _stream_turn(ws: WebSocket, messages: list[dict]) -> tuple[str, int]:
             await task
             raise payload
     await task
-    return reply, chunks_sent
+    return reply, chunks_sent, False
+
 
 
 async def _persist(user_text: str, bot_reply: str) -> None:
@@ -166,16 +187,37 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
     await ws.accept()
     sub = subscribe()
     sender_task = asyncio.create_task(_sender(ws, sub))
-    await ws.send_json({"type": "ready"})
     # Live-partial bookkeeping for this connection.
     state = {"busy": False, "partial_running": False, "partial_seq": -1}
+    inbox: asyncio.Queue = asyncio.Queue()
+    interrupt_event = asyncio.Event()
+
+    async def _reader() -> None:
+        """Read frames continuously so an interrupt can arrive mid-turn."""
+        try:
+            while True:
+                raw = await ws.receive_text()
+                try:
+                    incoming = json.loads(raw)
+                except json.JSONDecodeError:
+                    await inbox.put({"_bad": True})
+                    continue
+                if incoming.get("type") == "interrupt":
+                    interrupt_event.set()
+                    continue
+                await inbox.put(incoming)
+        except Exception:
+            await inbox.put(None)
+
+    reader_task = asyncio.create_task(_reader())
+    await ws.send_json({"type": "ready"})
 
     try:
         while True:
-            raw = await ws.receive_text()
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError:
+            msg = await inbox.get()
+            if msg is None:
+                break
+            if msg.get("_bad"):
                 await ws.send_json({"type": "error", "detail": "Invalid JSON."})
                 continue
 
@@ -210,7 +252,14 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
                     await ws.send_json({"type": "status", "stage": "thinking"})
                     _, _, messages = await asyncio.to_thread(build_chat_messages, text, False)
                     await ws.send_json({"type": "status", "stage": "speaking"})
-                    bot_reply, chunks_sent = await _stream_turn(ws, messages)
+                    interrupt_event.clear()
+                    stop_flag = threading.Event()
+                    bot_reply, chunks_sent, interrupted = await _stream_turn(
+                        ws, messages, stop_flag, interrupt_event
+                    )
+                    if interrupted:
+                        await ws.send_json({"type": "status", "stage": "listening"})
+                        continue
                     await ws.send_json(
                         {
                             "type": "reply",
@@ -231,9 +280,17 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
                     chunks_sent = 0
                     if msg.get("speak", True):
                         await ws.send_json({"type": "status", "stage": "speaking"})
-                        bot_reply, chunks_sent = await _stream_turn(ws, messages)
+                        interrupt_event.clear()
+                        stop_flag = threading.Event()
+                        bot_reply, chunks_sent, interrupted = await _stream_turn(
+                            ws, messages, stop_flag, interrupt_event
+                        )
                     else:
+                        interrupted = False
                         bot_reply = await asyncio.to_thread(generate_reply, messages)
+                    if interrupted:
+                        await ws.send_json({"type": "status", "stage": "listening"})
+                        continue
                     await ws.send_json(
                         {
                             "type": "reply",
@@ -255,4 +312,5 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
         pass
     finally:
         sender_task.cancel()
+        reader_task.cancel()
         sub.close()

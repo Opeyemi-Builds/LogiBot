@@ -81,7 +81,7 @@ export default function Home() {
         <div className="flex items-center gap-3">
           <div className="h-7 w-7 rounded-full bg-gradient-to-br from-blue-400 to-indigo-700 shadow-[0_0_18px_rgba(80,120,255,0.6)]" />
           <div className="leading-tight">
-            <h1 className="text-sm font-semibold tracking-tight">LogiBot</h1>
+            <h1 className="text-sm font-semibold tracking-tight">LoGi</h1>
             <p className="text-[11px] text-white/40">Zymic Systems</p>
           </div>
         </div>
@@ -101,7 +101,7 @@ export default function Home() {
         <button
           type="button"
           onClick={live ? stop : start}
-          aria-label={live ? "Stop LogiBot" : "Wake LogiBot"}
+          aria-label={live ? "Stop LoGi" : "Wake LoGi"}
           className="orb h-44 w-44 sm:h-52 sm:w-52 outline-none focus-visible:ring-2 focus-visible:ring-white/20"
           data-status={state.status}
           style={{ transform: `scale(${live ? scale : 1})` }}

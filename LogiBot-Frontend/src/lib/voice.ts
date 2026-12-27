@@ -42,13 +42,17 @@ const BACKEND = process.env.NEXT_PUBLIC_LOGIBOT_API ?? "http://127.0.0.1:8000";
 const FRAME_SAMPLES = 1024;
 const SPEECH_ON = 0.03;
 const SPEECH_OFF = 0.016;
-const SILENCE_MS = 650;
+const SILENCE_MS = 800;
 const MIN_SPEECH_MS = 300;
 const MAX_SPEECH_MS = 12000;
 // While the user is still talking, send the utterance-so-far every ~700 ms so
 // the server can transcribe it on the fast model and stream live text back.
 const PARTIAL_INTERVAL_MS = 700;
 const PARTIAL_MIN_SPEECH_MS = 350;
+// Talking over LogiBot: louder than its own echoes (echo cancellation is on),
+// held briefly so a cough doesn't cut her off.
+const BARGE_IN_ON = 0.055;
+const BARGE_IN_MS = 220;
 // Noise floor: rolling average of non-speech frames. Speech must clear it by
 // a margin, otherwise room hum / mic hiss triggers empty captures.
 const NOISE_ADAPT = 0.002;
@@ -80,6 +84,8 @@ export class VoiceClient {
   private noiseFloor = 0.006;
   private lastPartialAt = 0;
   private partialSeq = 0;
+  private bargeStart = 0;
+  private ignoreChunks = false;
 
   private audioEl: HTMLAudioElement | null = null;
   private pendingText: string | null = null;
@@ -121,7 +127,7 @@ export class VoiceClient {
       };
       ws.onerror = () => {
         this.handlers.onState({
-          error: "Cannot reach LogiBot. Is the server running?",
+          error: "Cannot reach LoGi. Is the server running?",
           status: "error",
           connected: false,
         });
@@ -190,7 +196,7 @@ export class VoiceClient {
   }
 
   private onFrame(input: Float32Array) {
-    if (this.speaking || this.muted) {
+    if (this.muted) {
       if (this.capturing) this.resetCapture();
       return;
     }
@@ -201,6 +207,19 @@ export class VoiceClient {
     this.handlers.onState({ level: Math.min(1, rms * 12) });
 
     const now = performance.now();
+    if (this.speaking || this.playing) {
+      // Barge-in: the user talks over LogiBot → stop playback at once.
+      if (rms > BARGE_IN_ON) {
+        if (!this.bargeStart) this.bargeStart = now;
+        if (now - this.bargeStart >= BARGE_IN_MS) this.interrupt();
+      } else {
+        this.bargeStart = 0;
+      }
+      if (this.capturing) this.resetCapture();
+      return;
+    }
+    this.bargeStart = 0;
+
     const threshold = Math.max(SPEECH_ON, this.noiseFloor * SPEECH_MARGIN);
     if (rms < threshold) {
       // Track the ambient level slowly so a noisy room raises the bar.
@@ -325,7 +344,12 @@ export class VoiceClient {
 
     if (msg.type === "speech_chunk") {
       const chunk = msg as { audio_url?: string };
-      if (chunk.audio_url) this.enqueueAudio(chunk.audio_url);
+      if (chunk.audio_url && !this.ignoreChunks) this.enqueueAudio(chunk.audio_url);
+      return;
+    }
+
+    if (msg.type === "transcription") {
+      this.ignoreChunks = false;
       return;
     }
 
@@ -337,6 +361,7 @@ export class VoiceClient {
         this.pushMessage("user", this.pendingText);
       }
       this.pendingText = null;
+      this.ignoreChunks = false;
       this.handlers.onState({ partial: "" });
 
       const reply = String(msg.bot_reply ?? "");
@@ -346,6 +371,22 @@ export class VoiceClient {
       // file fallback when the server sent none.
       if (!msg.streamed_audio) this.playReply(speech?.audio_url);
     }
+  }
+
+  private interrupt() {
+    this.bargeStart = 0;
+    this.ignoreChunks = true;
+    this.playing = false;
+    this.speaking = false;
+    this.audioQueue = [];
+    if (this.audioEl) {
+      this.audioEl.pause();
+      this.audioEl.removeAttribute("src");
+    }
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "interrupt" }));
+    }
+    this.handlers.onState({ status: "listening", partial: "" });
   }
 
   private enqueueAudio(audioUrl: string) {

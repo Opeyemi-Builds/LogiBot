@@ -144,12 +144,57 @@ _MD_MARKS = re.compile(r"[*_`#>|~]+")
 _SPACES = re.compile(r"\s+")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
+# Month abbreviations the TTS reads letter-by-letter ("Dec" -> "deck").
+_MONTH_ABBR = {
+    "jan": "January", "feb": "February", "mar": "March", "apr": "April",
+    "jun": "June", "jul": "July", "aug": "August", "sep": "September",
+    "sept": "September", "oct": "October", "nov": "November", "dec": "December",
+    "mon": "Monday", "tue": "Tuesday", "tues": "Tuesday", "wed": "Wednesday",
+    "thu": "Thursday", "thur": "Thursday", "thurs": "Thursday", "fri": "Friday",
+    "sat": "Saturday", "sun": "Sunday",
+}
+# Capitalised only: "the sun" must not become "the Sunday".
+_ABBR_RE = re.compile(
+    r"\b("
+    + "|".join(sorted((k.capitalize() for k in _MONTH_ABBR), key=len, reverse=True))
+    + r")\b\.?"
+)
+# ISO timestamps like 2026-12-27T09:50:00+01:00 or 2026-12-27.
+_ISO_TS = re.compile(
+    r"\b(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?"
+    r"(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"
+)
+_MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+
+
+def _humanize_iso(match: re.Match) -> str:
+    year, month, day, hour, minute = match.groups()
+    try:
+        month_num = int(month)
+        if not 1 <= month_num <= 12:
+            return match.group(0)
+        spoken = f"{_MONTH_NAMES[month_num - 1]} {int(day)}, {int(year)}"
+        if hour is not None:
+            h = int(hour)
+            suffix = "AM" if h < 12 else "PM"
+            h12 = h % 12 or 12
+            spoken += f" at {h12}:{minute} {suffix}"
+        return spoken
+    except ValueError:
+        return match.group(0)
+
 
 def clean_for_speech(text: str) -> str:
     """Strip things Orpheus mumbles or misreads: markdown, code, URLs, emoji."""
     t = _CODE_FENCE.sub(" ", text or "")
     t = _MD_LINK.sub(r"\1", t)
     t = _URL.sub(" ", t)
+    t = _ISO_TS.sub(_humanize_iso, t)
+    t = _ABBR_RE.sub(lambda m: _MONTH_ABBR[m.group(1).lower()], t)
+    t = re.sub(r"\b(\d{1,2})(am|pm)\b", r"\1 \2", t, flags=re.IGNORECASE)
     t = _EMOJI.sub(" ", t)
     t = _MD_MARKS.sub(" ", t)
     return _SPACES.sub(" ", t).strip()

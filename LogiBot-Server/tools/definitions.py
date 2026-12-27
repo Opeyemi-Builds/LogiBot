@@ -295,7 +295,7 @@ DESKTOP_TOOLS = [
 REMINDER_TOOLS = [
     _fn(
         "create_reminder",
-        "Schedule a reminder or alarm that LogiBot will send at the given time.",
+        "Schedule a reminder or alarm that LoGi will send at the given time.",
         {
             "message": {"type": "string", "description": "What to remind the user about."},
             "remind_at_iso": {"type": "string", "description": "ISO 8601 time with offset, e.g. 2026-12-27T16:00:00+01:00."},
@@ -335,7 +335,7 @@ MEMORY_TOOLS = [
     ),
     _fn(
         "list_memories",
-        "List all long-term facts LogiBot remembers about the user.",
+        "List all long-term facts LoGi remembers about the user.",
         {},
     ),
     _fn(
