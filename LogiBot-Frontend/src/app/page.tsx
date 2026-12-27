@@ -19,6 +19,7 @@ const initial: VoiceState = {
   listening: false,
   level: 0,
   messages: [],
+  partial: "",
   error: null,
   muted: false,
 };
@@ -110,8 +111,13 @@ export default function Home() {
           <p className="text-2xl font-medium tracking-tight sm:text-3xl">
             {live ? STATUS_LABEL[state.status] : "Tap to wake"}
           </p>
-          <p className="mt-2 text-sm text-white/40">
-            {live ? "Just talk — I'll listen for when you're done." : "Always-on voice, no buttons to hold."}
+          <p
+            className={`mt-2 min-h-[1.25rem] text-sm ${
+              state.partial ? "text-white/70" : "text-white/40"
+            }`}
+          >
+            {state.partial ||
+              (live ? "Just talk — I'll listen for when you're done." : "Always-on voice, no buttons to hold.")}
           </p>
         </div>
 

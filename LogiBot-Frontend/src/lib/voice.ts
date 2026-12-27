@@ -31,6 +31,7 @@ export interface VoiceState {
   listening: boolean;
   level: number; // 0..1 mic level
   messages: VoiceMessage[];
+  partial: string; // live transcript while the user is still speaking
   error: string | null;
   muted: boolean;
 }
@@ -44,6 +45,10 @@ const SPEECH_OFF = 0.016;
 const SILENCE_MS = 650;
 const MIN_SPEECH_MS = 300;
 const MAX_SPEECH_MS = 12000;
+// While the user is still talking, send the utterance-so-far every ~700 ms so
+// the server can transcribe it on the fast model and stream live text back.
+const PARTIAL_INTERVAL_MS = 700;
+const PARTIAL_MIN_SPEECH_MS = 350;
 // Noise floor: rolling average of non-speech frames. Speech must clear it by
 // a margin, otherwise room hum / mic hiss triggers empty captures.
 const NOISE_ADAPT = 0.002;
@@ -73,16 +78,21 @@ export class VoiceClient {
   private lastSpeechAt = 0;
   private chunks: Float32Array[] = [];
   private noiseFloor = 0.006;
+  private lastPartialAt = 0;
+  private partialSeq = 0;
 
   private audioEl: HTMLAudioElement | null = null;
   private pendingText: string | null = null;
+  // Sentence-sized clips streamed while the reply is still being generated.
+  private audioQueue: string[] = [];
+  private playing = false;
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
     if (typeof window !== "undefined") {
       this.audioEl = new Audio();
       this.audioEl.autoplay = true;
-      this.audioEl.onended = () => this.onSpeechEnd();
+      this.audioEl.onended = () => this.playNextChunk();
     }
   }
 
@@ -176,6 +186,7 @@ export class VoiceClient {
     this.chunks = [];
     this.speechStart = 0;
     this.lastSpeechAt = 0;
+    this.lastPartialAt = 0;
   }
 
   private onFrame(input: Float32Array) {
@@ -210,10 +221,34 @@ export class VoiceClient {
     if (rms > Math.min(SPEECH_OFF, threshold)) this.lastSpeechAt = now;
 
     const speakingFor = now - this.speechStart;
+    if (
+      rms > Math.min(SPEECH_OFF, threshold) &&
+      speakingFor >= PARTIAL_MIN_SPEECH_MS &&
+      now - this.lastPartialAt >= PARTIAL_INTERVAL_MS
+    ) {
+      this.lastPartialAt = now;
+      this.sendPartial();
+    }
+
     const silentFor = now - this.lastSpeechAt;
     if ((silentFor > SILENCE_MS && speakingFor >= MIN_SPEECH_MS) || speakingFor > MAX_SPEECH_MS) {
       this.finishCapture();
     }
+  }
+
+  private sendPartial() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.chunks.length) return;
+    const sampleRate = this.ctx?.sampleRate ?? 48000;
+    const merged = mergeChunks(this.chunks);
+    const wav = encodeWav(merged, sampleRate, 16000);
+    this.ws.send(
+      JSON.stringify({
+        type: "partial",
+        seq: ++this.partialSeq,
+        filename: "partial.wav",
+        data: base64FromBytes(wav),
+      }),
+    );
   }
 
   private finishCapture() {
@@ -223,13 +258,7 @@ export class VoiceClient {
 
     if (!chunks.length || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
-    const total = chunks.reduce((n, c) => n + c.length, 0);
-    const merged = new Float32Array(total);
-    let offset = 0;
-    for (const c of chunks) {
-      merged.set(c, offset);
-      offset += c.length;
-    }
+    const merged = mergeChunks(chunks);
 
     // Drop utterances that are mostly silence (pure noise capture).
     let peak = 0;
@@ -240,7 +269,7 @@ export class VoiceClient {
     }
 
     const wav = encodeWav(merged, sampleRate, 16000);
-    this.handlers.onState({ status: "thinking", error: null });
+    this.handlers.onState({ status: "thinking", error: null, partial: "" });
     this.ws.send(
       JSON.stringify({ type: "audio", filename: "recording.wav", data: base64FromBytes(wav) }),
     );
@@ -250,7 +279,7 @@ export class VoiceClient {
     const trimmed = text.trim();
     if (!trimmed || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.pendingText = trimmed;
-    this.handlers.onState({ status: "thinking", error: null });
+    this.handlers.onState({ status: "thinking", error: null, partial: "" });
     this.ws.send(JSON.stringify({ type: "text", text: trimmed, speak: true }));
   }
 
@@ -288,6 +317,18 @@ export class VoiceClient {
       return;
     }
 
+    if (msg.type === "partial") {
+      const text = String(msg.text ?? "");
+      if (text) this.handlers.onState({ partial: text });
+      return;
+    }
+
+    if (msg.type === "speech_chunk") {
+      const chunk = msg as { audio_url?: string };
+      if (chunk.audio_url) this.enqueueAudio(chunk.audio_url);
+      return;
+    }
+
     if (msg.type === "reply") {
       const spoken = String(msg.transcription ?? "").trim();
       if (spoken && spoken !== this.pendingText) {
@@ -296,12 +337,35 @@ export class VoiceClient {
         this.pushMessage("user", this.pendingText);
       }
       this.pendingText = null;
+      this.handlers.onState({ partial: "" });
 
       const reply = String(msg.bot_reply ?? "");
       const speech = msg.speech as { audio_url?: string } | null;
       this.pushMessage("assistant", reply, speech?.audio_url);
-      this.playReply(speech?.audio_url);
+      // Chunks were already played as they streamed in; only use the single
+      // file fallback when the server sent none.
+      if (!msg.streamed_audio) this.playReply(speech?.audio_url);
     }
+  }
+
+  private enqueueAudio(audioUrl: string) {
+    this.audioQueue.push(audioUrl.startsWith("http") ? audioUrl : `${BACKEND}${audioUrl}`);
+    if (!this.playing) this.playNextChunk();
+  }
+
+  private playNextChunk() {
+    if (!this.audioEl) return;
+    const next = this.audioQueue.shift();
+    if (!next) {
+      this.playing = false;
+      this.onSpeechEnd();
+      return;
+    }
+    this.playing = true;
+    this.speaking = true;
+    this.handlers.onState({ status: "speaking" });
+    this.audioEl.src = next;
+    this.audioEl.play().catch(() => this.playNextChunk());
   }
 
   private pushMessage(role: VoiceMessage["role"], text: string, audioUrl?: string) {
@@ -328,12 +392,24 @@ export class VoiceClient {
 
   disconnect() {
     this.speaking = true; // suppress the onended handler
+    this.audioQueue = [];
     this.stopMic();
     this.ws?.close();
     this.ws = null;
     this.audioEl?.pause();
     this.handlers.onState({ connected: false, status: "idle" });
   }
+}
+
+function mergeChunks(chunks: Float32Array[]): Float32Array {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const merged = new Float32Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+  return merged;
 }
 
 /** Linear-interpolated downsample + 16-bit PCM WAV encoder. */
