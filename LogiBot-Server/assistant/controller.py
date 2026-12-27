@@ -1,4 +1,5 @@
 import io as _io
+import logging
 import re
 import wave
 
@@ -19,6 +20,8 @@ from db.messages import (
 )
 
 from core.config import HISTORY_LIMIT
+
+logger = logging.getLogger(__name__)
 
 
 def _rag_block(user_message: str) -> str:
@@ -151,6 +154,62 @@ def generate_speech(text: str) -> dict:
             status_code=500,
             detail="Text-to-speech conversion failed.",
         )
+
+
+def synthesize_chunk(text: str) -> dict:
+    """Synthesize one sentence to its own WAV so the client can play it at once."""
+    spoken = clean_for_speech(text)
+    if not spoken:
+        return {}
+    speech_file_path = new_audio_path()
+    try:
+        speech_file_path.write_bytes(_synth_wav(spoken))
+        prune_audio()
+        return {
+            "text": spoken,
+            "file_path": str(speech_file_path),
+            "audio_url": audio_url(speech_file_path),
+        }
+    except Exception:
+        logger.exception("Chunk TTS failed")
+        return {}
+
+
+# Phrases spoken while a tool runs, so the user hears progress instead of silence.
+THINKING_LINES: dict[str, tuple[str, ...]] = {
+    "get_weather": ("Alright, checking the weather for you, give me a moment.",),
+    "list_calendar_events": ("Let me check your calendar.",),
+    "create_calendar_event": ("Alright, putting that on your calendar.",),
+    "delete_calendar_event": ("One moment, removing that from your calendar.",),
+    "search_emails": ("Checking your inbox, one moment.",),
+    "read_email": ("Let me open that email.",),
+    "send_email": ("Sending that email now.",),
+    "reply_to_email": ("Alright, sending your reply.",),
+    "create_email_draft": ("Drafting that email now.",),
+    "browser_search": ("Let me look that up.",),
+    "web_search": ("Let me look that up.",),
+    "read_webpage": ("Let me read that page.",),
+    "get_daily_briefing": ("Gathering your briefing, give me a moment.",),
+    "search_youtube": ("Searching YouTube for you.",),
+    "create_reminder": ("Setting that reminder.",),
+    "remember_fact": ("Got it, I'll remember that.",),
+    "search_knowledge_base": ("Let me search your notes.",),
+    "list_files": ("Checking your files.",),
+    "take_screenshot": ("Taking a screenshot.",),
+    "run_command": ("Running that now.",),
+    "open_app": ("Opening that for you.",),
+    "open_browser": ("Opening that for you.",),
+}
+_DEFAULT_THINKING = ("One moment, I'm on it.",)
+
+
+def thinking_line(tool_names: list[str]) -> str:
+    """Pick a spoken filler for the tools about to run ("" if none match)."""
+    for name in tool_names:
+        lines = THINKING_LINES.get(name)
+        if lines:
+            return lines[0]
+    return _DEFAULT_THINKING[0] if tool_names else ""
 
 
 def handle_tts(request: InputText) -> dict:

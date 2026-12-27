@@ -2,13 +2,20 @@
 import base64
 import json
 import logging
+import threading
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from core.security import check_ws_api_key
 from core.events import subscribe
 from core.audio import audio_url
-from assistant.controller import handle_chat, generate_speech, build_chat_messages
+from assistant.controller import (
+    handle_chat,
+    generate_speech,
+    build_chat_messages,
+    synthesize_chunk,
+    thinking_line,
+)
 from assistant.llm_service import generate_reply
 from db.messages import save_message, append_cached
 from core.config import CONVERSATION_ID
@@ -48,6 +55,66 @@ def _clean_transcript(text: str) -> str:
 
 def _transcribe(audio_bytes: bytes, filename: str) -> str:
     return _clean_transcript(transcribe_audio(audio_bytes, filename))
+
+
+async def _stream_turn(ws: WebSocket, messages: list[dict]) -> tuple[str, int]:
+    """Run the LLM turn and push audio sentence-by-sentence as it streams.
+
+    Returns (bot_reply, chunks_sent). A short filler line is spoken in parallel
+    when a tool starts, so the user hears "checking the weather..." instead of
+    waiting in silence.
+    """
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def emit(kind: str, payload) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
+
+    def worker() -> None:
+        filler_sent = {"done": False}
+
+        def on_tools(names: list[str]) -> None:
+            if filler_sent["done"]:
+                return
+            line = thinking_line(names)
+            if not line:
+                return
+            filler_sent["done"] = True
+
+            def speak_filler() -> None:
+                chunk = synthesize_chunk(line)
+                if chunk:
+                    emit("chunk", {**chunk, "interim": True})
+
+            threading.Thread(target=speak_filler, daemon=True).start()
+
+        def on_sentence(sentence: str) -> None:
+            chunk = synthesize_chunk(sentence)
+            if chunk:
+                emit("chunk", {**chunk, "interim": False})
+
+        try:
+            reply = generate_reply(messages, on_sentence=on_sentence, on_tools=on_tools)
+            emit("done", reply)
+        except Exception as exc:  # surfaced to the client below
+            emit("error", exc)
+
+    task = asyncio.create_task(asyncio.to_thread(worker))
+    chunks_sent = 0
+    reply = ""
+    while True:
+        kind, payload = await queue.get()
+        if kind == "chunk":
+            await ws.send_json({"type": "speech_chunk", **payload})
+            chunks_sent += 1
+        elif kind == "done":
+            reply = payload
+            break
+        elif kind == "error":
+            await task
+            raise payload
+    await task
+    return reply, chunks_sent
 
 
 async def _persist(user_text: str, bot_reply: str) -> None:
@@ -113,19 +180,17 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
 
                     await ws.send_json({"type": "status", "stage": "thinking"})
                     _, _, messages = await asyncio.to_thread(build_chat_messages, text, False)
-                    bot_reply = await asyncio.to_thread(generate_reply, messages)
-
                     await ws.send_json({"type": "status", "stage": "speaking"})
-                    speech = await asyncio.to_thread(generate_speech, bot_reply)
+                    bot_reply, chunks_sent = await _stream_turn(ws, messages)
                     await ws.send_json(
                         {
                             "type": "reply",
                             "transcription": text,
                             "bot_reply": bot_reply,
-                            "speech": {"file_path": speech["file_path"], "audio_url": speech["audio_url"]},
+                            "speech": None,
+                            "streamed_audio": chunks_sent > 0,
                         }
                     )
-                    # Persist after the reply is already on the wire.
                     asyncio.create_task(_persist(text, bot_reply))
                 elif kind == "text":
                     text = (msg.get("text") or "").strip()
@@ -134,17 +199,19 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
                         continue
                     await ws.send_json({"type": "status", "stage": "thinking"})
                     _, _, messages = await asyncio.to_thread(build_chat_messages, text, True)
-                    bot_reply = await asyncio.to_thread(generate_reply, messages)
-                    speech = None
+                    chunks_sent = 0
                     if msg.get("speak", True):
                         await ws.send_json({"type": "status", "stage": "speaking"})
-                        speech = await asyncio.to_thread(generate_speech, bot_reply)
+                        bot_reply, chunks_sent = await _stream_turn(ws, messages)
+                    else:
+                        bot_reply = await asyncio.to_thread(generate_reply, messages)
                     await ws.send_json(
                         {
                             "type": "reply",
                             "transcription": text,
                             "bot_reply": bot_reply,
-                            "speech": {"file_path": speech["file_path"], "audio_url": speech["audio_url"]} if speech else None,
+                            "speech": None,
+                            "streamed_audio": chunks_sent > 0,
                         }
                     )
                     asyncio.create_task(_persist(text, bot_reply))

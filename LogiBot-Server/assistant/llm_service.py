@@ -1,6 +1,7 @@
 import json
 import logging
-from typing import Any
+import re
+from typing import Any, Callable
 from fastapi import HTTPException
 from groq import BadRequestError, RateLimitError
 from llm.groq.groq_client import groq_client
@@ -10,6 +11,35 @@ logger = logging.getLogger(__name__)
 
 # Fallback list containing only custom function tools (excludes built-ins like browser_search).
 LOCAL_TOOLS = [t for t in TOOLS if t.get("type") == "function"]
+
+_SENTENCE_END = re.compile(r"[.!?](?:\s+|$)")
+
+
+class SentenceBuffer:
+    """Accumulates streamed tokens and yields complete sentences as they finish."""
+
+    def __init__(self, min_chars: int = 12):
+        self._buf = ""
+        self._min_chars = min_chars
+
+    def push(self, text: str) -> list[str]:
+        self._buf += text
+        out: list[str] = []
+        while True:
+            m = _SENTENCE_END.search(self._buf)
+            if not m:
+                break
+            end = m.end()
+            piece = self._buf[:end].strip()
+            self._buf = self._buf[end:]
+            if len(piece) >= self._min_chars or not self._buf:
+                out.append(piece)
+        return out
+
+    def flush(self) -> str:
+        rest = self._buf.strip()
+        self._buf = ""
+        return rest
 
 
 def _call_groq(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, temperature: float = 0.7):
@@ -46,15 +76,82 @@ def _execute_tool(name: str, raw_arguments: str | None) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
-def generate_reply(messages: list[dict[str, Any]], max_rounds: int = 8) -> str:
-    """Run the LLM conversation loop with automatic tool execution."""
+def _stream_groq(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    temperature: float = 0.7,
+):
+    """Stream one completion, returning (assistant_message_dict, streamed_sentences)."""
+    kwargs: dict[str, Any] = {
+        "model": MODEL,
+        "messages": messages,
+        "temperature": temperature,
+        "max_completion_tokens": 4096,
+        "top_p": 1,
+        "stream": True,
+    }
+    if tools:
+        kwargs["tools"] = tools
+        kwargs["tool_choice"] = "auto"
+
+    stream = groq_client.chat.completions.create(**kwargs)
+    content: list[str] = []
+    calls: dict[int, dict[str, str]] = {}
+    buf = SentenceBuffer()
+    sentences: list[str] = []
+
+    for chunk in stream:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        if delta.content:
+            content.append(delta.content)
+            sentences.extend(buf.push(delta.content))
+        for tc in delta.tool_calls or []:
+            slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+            if tc.id:
+                slot["id"] = tc.id
+            if tc.function:
+                if tc.function.name:
+                    slot["name"] += tc.function.name
+                if tc.function.arguments:
+                    slot["arguments"] += tc.function.arguments
+
+    tail = buf.flush()
+    if tail:
+        sentences.append(tail)
+
+    message: dict[str, Any] = {"role": "assistant", "content": "".join(content) or None}
+    if calls:
+        message["tool_calls"] = [
+            {
+                "id": slot["id"],
+                "type": "function",
+                "function": {"name": slot["name"], "arguments": slot["arguments"]},
+            }
+            for _, slot in sorted(calls.items())
+        ]
+    return message, sentences
+
+
+def generate_reply(
+    messages: list[dict[str, Any]],
+    max_rounds: int = 8,
+    on_sentence: Callable[[str], None] | None = None,
+    on_tools: Callable[[list[str]], None] | None = None,
+) -> str:
+    """Run the LLM conversation loop with automatic tool execution.
+
+    Streams the completion and calls on_sentence(text) for every complete
+    sentence as it arrives, so the caller can start speaking immediately.
+    """
     working_messages = list(messages)
     active_tools = TOOLS
     retry_nudged = False
 
     for round_idx in range(max_rounds):
         try:
-            response = _call_groq(working_messages, active_tools)
+            message, sentences = _stream_groq(working_messages, active_tools)
         except RateLimitError as exc:
             logger.warning("Groq rate limit hit on round %d: %s", round_idx + 1, exc)
             raise HTTPException(
@@ -80,7 +177,7 @@ def generate_reply(messages: list[dict[str, Any]], max_rounds: int = 8) -> str:
                         }
                     )
                     try:
-                        response = _call_groq(working_messages, active_tools)
+                        message, sentences = _stream_groq(working_messages, active_tools)
                     except (BadRequestError, RateLimitError) as retry_exc:
                         logger.error("Groq retry after nudge failed: %s", retry_exc)
                         raise HTTPException(
@@ -97,7 +194,7 @@ def generate_reply(messages: list[dict[str, Any]], max_rounds: int = 8) -> str:
                 logger.warning("Retrying with LOCAL_TOOLS after BadRequestError: %s", err_text)
                 active_tools = LOCAL_TOOLS
                 try:
-                    response = _call_groq(working_messages, active_tools)
+                    message, sentences = _stream_groq(working_messages, active_tools)
                 except RateLimitError as retry_exc:
                     raise HTTPException(
                         status_code=429,
@@ -110,25 +207,37 @@ def generate_reply(messages: list[dict[str, Any]], max_rounds: int = 8) -> str:
                     detail=f"Groq request failed: {exc}",
                 ) from exc
 
-        message = response.choices[0].message
-        tool_calls = message.tool_calls
+        tool_calls = message.get("tool_calls")
 
         if not tool_calls:
-            if not message.content:
+            if not message.get("content"):
                 raise HTTPException(
                     status_code=502,
                     detail="The model returned an empty response.",
                 )
-            return message.content
+            if on_sentence:
+                for sentence in sentences:
+                    try:
+                        on_sentence(sentence)
+                    except Exception:
+                        logger.exception("on_sentence callback failed")
+            return message["content"]
 
-        working_messages.append(message.model_dump(exclude_none=True))
+        working_messages.append(message)
+
+        if on_tools:
+            try:
+                on_tools([tc["function"]["name"] for tc in tool_calls])
+            except Exception:
+                logger.exception("on_tools callback failed")
 
         for tc in tool_calls:
-            result = _execute_tool(tc.function.name, tc.function.arguments)
+            fn = tc["function"]
+            result = _execute_tool(fn["name"], fn["arguments"])
             working_messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tc.id,
+                    "tool_call_id": tc["id"],
                     "content": json.dumps(result, default=str),
                 }
             )
