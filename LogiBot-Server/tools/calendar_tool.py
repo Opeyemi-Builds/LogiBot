@@ -15,6 +15,7 @@ def create_calendar_event(
     end_iso: str,
     description: str = "",
     location: str = "",
+    attendees: list[str] | None = None,
 ) -> dict:
     service = get_calendar_service()
     body = {
@@ -26,6 +27,9 @@ def create_calendar_event(
         body["description"] = description
     if location:
         body["location"] = location
+    guests = [a for a in (attendees or []) if isinstance(a, str) and "@" in a]
+    if guests:
+        body["attendees"] = [{"email": a} for a in guests]
 
     try:
         created = service.events().insert(calendarId="primary", body=body).execute()
@@ -35,6 +39,7 @@ def create_calendar_event(
             "summary": created.get("summary"),
             "start": created.get("start", {}).get("dateTime", start_iso),
             "end": created.get("end", {}).get("dateTime", end_iso),
+            "attendees": guests,
             "html_link": created.get("htmlLink"),
         }
     except HttpError as exc:

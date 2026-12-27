@@ -62,6 +62,11 @@ CALENDAR_TOOLS = [
             "end_iso": {"type": "string", "description": "ISO 8601 end time with offset, e.g. 2026-12-27T17:00:00+01:00."},
             "description": {"type": "string", "description": "Optional notes."},
             "location": {"type": "string", "description": "Optional location."},
+            "attendees": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional list of guest email addresses to invite.",
+            },
         },
         ["summary", "start_iso", "end_iso"],
     ),

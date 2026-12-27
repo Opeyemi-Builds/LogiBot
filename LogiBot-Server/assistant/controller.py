@@ -12,7 +12,10 @@ from core.config import CONVERSATION_ID, TTS_MODEL, TTS_VOICE
 from core.audio import new_audio_path, prune_audio, audio_url
 from assistant.prompt import build_system_prompt
 from assistant.memory import memories_prompt_block
-from assistant.llm_service import generate_reply
+from assistant.llm_service import generate_reply, run_tool
+from assistant.confirmations import get_pending, clear_pending, approve_once, classify_reply
+import json
+import time
 from db.messages import (
     save_message,
     get_cached_history,
@@ -20,6 +23,20 @@ from db.messages import (
 )
 
 from core.config import HISTORY_LIMIT
+
+# Per-message cap on history sent to the model so long past replies don't
+# eat the context window.
+MAX_HISTORY_MESSAGE_CHARS = 1500
+
+
+def _trim_history(history: list[dict]) -> list[dict]:
+    trimmed = []
+    for m in history:
+        content = m.get("content") or ""
+        if len(content) > MAX_HISTORY_MESSAGE_CHARS:
+            content = content[:MAX_HISTORY_MESSAGE_CHARS] + " …"
+        trimmed.append({**m, "content": content})
+    return trimmed
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +48,37 @@ def _rag_block(user_message: str) -> str:
         return retrieve_context_block(user_message) or ""
     except Exception:
         return ""
+
+
+def _resolve_pending(user_message: str) -> str:
+    """Check a pending destructive action against the user's short yes/no reply."""
+    pending = get_pending(CONVERSATION_ID)
+    if not pending:
+        return ""
+    # A confirmation only makes sense right after the question.
+    if time.time() - pending.get("at", 0) > 180:
+        clear_pending(CONVERSATION_ID)
+        return ""
+    verdict = classify_reply(user_message)
+    if verdict == "confirm":
+        tool, args = pending["tool"], pending["args"]
+        approve_once(CONVERSATION_ID, tool, args)
+        clear_pending(CONVERSATION_ID)
+        result = run_tool(tool, args)
+        return (
+            "<<CONFIRMATION_RESOLVED>> The user CONFIRMED the pending action: "
+            f"{pending['summary']}. It has been executed now and must NOT be executed again. "
+            f"Tool result: {json.dumps(result, default=str)}. "
+            "Report the outcome to the user in one short sentence. Do not call any tools."
+        )
+    if verdict == "cancel":
+        clear_pending(CONVERSATION_ID)
+        return (
+            "<<CONFIRMATION_RESOLVED>> The user DECLINED the pending action: "
+            f"{pending['summary']}. It was NOT performed and must not be attempted again. "
+            "Acknowledge briefly. Do not call any tools."
+        )
+    return ""
 
 
 def build_chat_messages(user_message: str, retrieve: bool = True) -> tuple[str, list[dict], list[dict]]:
@@ -46,11 +94,14 @@ def build_chat_messages(user_message: str, retrieve: bool = True) -> tuple[str, 
         memory_block=memories_prompt_block(),
         rag_block=rag_block,
     )
+    pending_note = _resolve_pending(user_message)
     messages = [
         {"role": "system", "content": system},
-        *history,
+        *_trim_history(history),
         {"role": "user", "content": user_message},
     ]
+    if pending_note:
+        messages.insert(-1, {"role": "system", "content": pending_note})
     return system, history, messages
 
 

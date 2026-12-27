@@ -22,7 +22,7 @@ from core.config import CONVERSATION_ID
 from schemas.chatSchema import ChatBody
 from llm.groq.groq_client import groq_client
 from routers.stt import transcribe_audio
-from core.config import STT_MODEL
+from core.config import STT_MODEL, STT_PARTIAL_MODEL
 import asyncio
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,25 @@ async def _persist(user_text: str, bot_reply: str) -> None:
         logger.exception("Failed to persist voice turn")
 
 
+async def _partial_transcript(ws: WebSocket, msg: dict, state: dict) -> None:
+    """Transcribe an in-progress utterance and push live text to the client."""
+    seq = msg.get("seq", 0)
+    state["partial_running"] = True
+    try:
+        audio_bytes = base64.b64decode(msg.get("data", ""))
+        text = await asyncio.to_thread(
+            transcribe_audio, audio_bytes, "partial.wav", STT_PARTIAL_MODEL
+        )
+        text = _clean_transcript(text)
+        if text and not state["busy"] and seq >= state["partial_seq"]:
+            state["partial_seq"] = seq
+            await ws.send_json({"type": "partial", "text": text, "seq": seq})
+    except Exception:
+        logger.debug("Partial transcription failed", exc_info=True)
+    finally:
+        state["partial_running"] = False
+
+
 async def _sender(ws: WebSocket, sub):
     """Push scheduler/briefing events to the client while connected."""
     try:
@@ -148,6 +167,8 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
     sub = subscribe()
     sender_task = asyncio.create_task(_sender(ws, sub))
     await ws.send_json({"type": "ready"})
+    # Live-partial bookkeeping for this connection.
+    state = {"busy": False, "partial_running": False, "partial_seq": -1}
 
     try:
         while True:
@@ -164,7 +185,15 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
                 await ws.send_json({"type": "pong"})
                 continue
 
+            if kind == "partial":
+                # Skip if a partial is already in flight — only the newest
+                # text matters for the live caption.
+                if not state["partial_running"] and not state["busy"]:
+                    asyncio.create_task(_partial_transcript(ws, msg, state))
+                continue
+
             try:
+                state["busy"] = True
                 if kind == "audio":
                     audio_bytes = base64.b64decode(msg.get("data", ""))
                     filename = msg.get("filename") or "recording.wav"
@@ -220,6 +249,8 @@ async def ws_voice(ws: WebSocket, api_key: str | None = None):
             except Exception as exc:
                 logger.exception("WebSocket request failed")
                 await ws.send_json({"type": "error", "detail": str(exc)})
+            finally:
+                state["busy"] = False
     except WebSocketDisconnect:
         pass
     finally:

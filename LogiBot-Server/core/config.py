@@ -27,6 +27,8 @@ ALLOWED_ORIGINS = ["*"] if _origins in ("*", "") else [o.strip() for o in _origi
 
 MODEL = os.getenv("LOGIBOT_LLM_MODEL", "openai/gpt-oss-120b")
 STT_MODEL = os.getenv("LOGIBOT_STT_MODEL", "whisper-large-v3")
+# Faster model for live partial transcripts while the user is still speaking.
+STT_PARTIAL_MODEL = os.getenv("LOGIBOT_STT_PARTIAL_MODEL", "whisper-large-v3-turbo")
 TTS_MODEL = "canopylabs/orpheus-v1-english"
 TTS_VOICE = os.getenv("LOGIBOT_TTS_VOICE", "diana")
 
