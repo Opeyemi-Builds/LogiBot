@@ -12,7 +12,8 @@ logger = logging.getLogger(__name__)
 # Fallback list containing only custom function tools (excludes built-ins like browser_search).
 LOCAL_TOOLS = [t for t in TOOLS if t.get("type") == "function"]
 
-_SENTENCE_END = re.compile(r"[.!?](?:\s+|$)")
+# A period after a digit is a decimal, not a sentence end ("27.7 °C").
+_SENTENCE_END = re.compile(r"(?<!\d)[.!?](?:\s+|$)")
 
 
 class SentenceBuffer:
