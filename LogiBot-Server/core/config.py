@@ -36,7 +36,7 @@ TTS_VOICE = os.getenv("LOGIBOT_TTS_VOICE", "diana")
 # Misc
 
 # How many recent messages to pull from Supabase per request.
-HISTORY_LIMIT = int(os.getenv("LOGIBOT_HISTORY_LIMIT", "20"))
+HISTORY_LIMIT = int(os.getenv("LOGIBOT_HISTORY_LIMIT", "8"))
 
 # How many audio files to keep in generated_audio/ before pruning old ones.
 AUDIO_KEEP = int(os.getenv("LOGIBOT_AUDIO_KEEP", "50"))

@@ -65,20 +65,32 @@ def _resolve_pending(user_message: str) -> str:
         approve_once(CONVERSATION_ID, tool, args)
         clear_pending(CONVERSATION_ID)
         result = run_tool(tool, args)
-        return (
-            "<<CONFIRMATION_RESOLVED>> The user CONFIRMED the pending action: "
-            f"{pending['summary']}. It has been executed now and must NOT be executed again. "
-            f"Tool result: {json.dumps(result, default=str)}. "
-            "Report the outcome to the user in one short sentence. Do not call any tools."
-        )
+        reply = _describe_outcome(tool, args, result)
+        return f"<<CONFIRMATION_RESOLVED>><<DIRECT_REPLY>>{reply}"
     if verdict == "cancel":
         clear_pending(CONVERSATION_ID)
         return (
-            "<<CONFIRMATION_RESOLVED>> The user DECLINED the pending action: "
-            f"{pending['summary']}. It was NOT performed and must not be attempted again. "
-            "Acknowledge briefly. Do not call any tools."
+            "<<CONFIRMATION_RESOLVED>><<DIRECT_REPLY>>"
+            "Alright, I won't do that."
         )
     return ""
+
+
+def _describe_outcome(tool: str, args: dict, result: dict) -> str:
+    """One spoken-style sentence describing what the confirmed action did."""
+    if isinstance(result, dict) and result.get("error"):
+        return f"Sorry, that didn't work: {result['error']}"
+    if tool == "send_email":
+        return f"Done. I sent the email to {args.get('to', 'them')}."
+    if tool == "reply_to_email":
+        return "Done. I sent the reply."
+    if tool == "delete_drive_file":
+        return "Done. The file is deleted."
+    if tool == "delete_calendar_event":
+        return "Done. The event is deleted."
+    if tool == "create_calendar_event":
+        return "Done. The event is on your calendar and the guests have been invited."
+    return "Done."
 
 
 def build_chat_messages(user_message: str, retrieve: bool = True) -> tuple[str, list[dict], list[dict]]:

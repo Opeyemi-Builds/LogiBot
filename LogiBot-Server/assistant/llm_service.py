@@ -137,6 +137,8 @@ def _stream_groq(
         "top_p": 1,
         "stream": True,
     }
+    if os.getenv("LOGIBOT_REASONING_EFFORT", "low"):
+        kwargs["reasoning_effort"] = os.getenv("LOGIBOT_REASONING_EFFORT", "low")
     if tools:
         kwargs["tools"] = tools
         kwargs["tool_choice"] = "auto"
@@ -193,16 +195,21 @@ def generate_reply(
     sentence as it arrives, so the caller can start speaking immediately.
     """
     working_messages = list(messages)
+    # A turn that resolves a pending confirmation must not touch any tools:
+    # the action already ran (or was declined) — just report it. Omit the tool
+    # list entirely so the model can't call one.
+    for m in working_messages:
+        content = m.get("content") or ""
+        if m.get("role") == "system" and "<<DIRECT_REPLY>>" in content:
+            direct = content.split("<<DIRECT_REPLY>>", 1)[1].strip()
+            if on_sentence:
+                try:
+                    on_sentence(direct)
+                except Exception:
+                    logger.exception("on_sentence callback failed")
+            return direct
     active_tools = TOOLS
     retry_nudged = False
-    # A turn that resolves a pending confirmation must not touch any tools:
-    # the action already ran (or was declined) — just report it.
-    resolved = any(
-        m.get("role") == "system" and "<<CONFIRMATION_RESOLVED>>" in (m.get("content") or "")
-        for m in working_messages
-    )
-    if resolved:
-        active_tools = None
 
     for round_idx in range(max_rounds):
         try:
