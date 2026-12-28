@@ -10,8 +10,10 @@ Running list of parts for the physical LoGi build. Source: AliExpress.
 | 4 | TP4056 5 V 1 A 18650 charger module (Type-C, 8 pcs) | 8 pcs | Temu ([link](https://www.temu.com/goods.html?_bg_fs=1&goods_id=606470787714200&sku_id=89033128554645&_oak_page_source=501&top_gallery_url=https%3A%2F%2Fimg.kwcdn.com%2Fproduct%2Ffancy%2F04e8fb4b-8946-460d-9a15-740439e753b2.jpg)) | ₦2,824 | Only need 1 for a single 18650 — spares |
 | 5 | MAX98357 I2S 3 W Class-D amp module | 1 | Temu ([link](https://www.temu.com/goods.html?_bg_fs=1&goods_id=601099935411773&sku_id=17593974557770&_oak_page_source=501&top_gallery_url=https%3A%2F%2Fimg.kwcdn.com%2Fproduct%2Ffancy%2Fb7d141c8-960a-4151-b442-979f38582df0.jpg)) | ₦4,803 | Drives the 3 W / 4 Ω speaker |
 | 6 | INMP441 omnidirectional I2S mic module (3 pcs) | 3 pcs | Temu ([link](https://www.temu.com/goods.html?_bg_fs=1&goods_id=607198465857926&sku_id=108320551622112&_oak_page_source=501&top_gallery_url=https%3A%2F%2Fimg.kwcdn.com%2Fproduct%2Ffancy%2F4b8b50b1-5acb-436a-9b2c-19f235b2cdcf.jpg)) | ₦8,217 | Need 1; spares for a second mic/spare board |
+| 7 | 2.4" TFT SPI LCD display module, no touch | 1 | AliExpress ([link](https://www.aliexpress.com/item/1005007096260895.html?spm=a2g0o.order_list.order_list_main.5.18d818022omfgG-)) | ₦— | No touch; touch comes from the TTP223s |
+| 8 | TTP223 capacitive touch switch module, 20 pcs | 20 pcs | Temu ([link](https://share.temu.com/HLMo0mfiBeB)) | ₦2,616 | 20 pcs for ₦2,616 |
 
-**Running total: ₦31,984.17** (before shipping)
+**Running total: ₦34,600.17 + TFT** (before shipping)
 
 ## Notes
 - Links go in the "Where to buy" column.
