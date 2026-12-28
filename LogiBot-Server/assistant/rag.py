@@ -170,9 +170,6 @@ def delete_document(document_id: str) -> dict:
         return {"error": "Failed to delete document."}
 
 
-# ---------------------------------------------------------------------------
-# Search
-# ---------------------------------------------------------------------------
 def search(query: str, top_k: int | None = None) -> dict:
     """Semantic-ish search across indexed chunks."""
     if not RAG_ENABLED:
